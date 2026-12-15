@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-from assistant import run
+"""Run the checkout with stock Python, without creating an environment."""
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 10):
+    sys.exit("Install Python 3.10 or later, then run this command again.")
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from ansi_assistant.__main__ import main
 
 if __name__ == "__main__":
-    run()
+    main()

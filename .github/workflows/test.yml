@@ -1,0 +1,42 @@
+name: Test
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  assistant:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.10"
+          - os: macos-15
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.9"
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Test stock Python launcher and build both packages
+        run: |
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          PATH="$PWD/.venv/bin:$PATH" make test build
+      - name: Test real ansi sessions against a loopback model
+        run: |
+          PYTHONPATH=src python -c 'from pathlib import Path; from ansi_assistant.install import download; download(Path(".venv/ansi-bin"))'
+          PATH="$PWD/.venv/ansi-bin:$PATH" make test-runtime
+      - name: Exercise desktop and mobile in Chromium
+        if: runner.os == 'Linux'
+        run: |
+          uv pip install playwright==1.62.0
+          python -m playwright install chromium
+          make test-browser

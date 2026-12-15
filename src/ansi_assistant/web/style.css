@@ -674,6 +674,7 @@ h2,
 }
 #form .field select,
 #form input[type="text"],
+#unlock input,
 textarea {
   display: block;
   width: 100%;
@@ -1341,4 +1342,54 @@ dialog::backdrop {
 }
 #main .panel .tag {
   font-size: 11px;
+}
+
+#main.locked {
+  display: block;
+  max-width: 495px;
+  margin-inline: auto;
+}
+.unlock {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  background: white;
+}
+.unlock .window {
+  min-height: 0;
+  border-radius: 0;
+}
+#unlock {
+  padding: clamp(20px, 4vw, 32px);
+}
+#unlock h1 {
+  font-size: clamp(27px, 4vw, 36px);
+}
+#unlock .next {
+  width: 100%;
+}
+#unlock .foot {
+  padding-top: 16px;
+}
+#unlock .note summary {
+  margin-bottom: 6px;
+}
+#form .profiles,
+#form .profiles button {
+  margin-top: 10px;
+}
+#form .profiles button {
+  text-decoration: underline;
+}
+.liveNote {
+  font: 12px/1.5 var(--mono);
+  color: #b7baaf;
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+}
+.liveNote strong {
+  color: #ffa47a;
+}
+#composer textarea:disabled {
+  opacity: 0.6;
 }

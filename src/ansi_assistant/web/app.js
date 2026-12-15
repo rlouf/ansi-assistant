@@ -32,7 +32,7 @@ const presets = [
     "Plan my morning",
     "Pick a priority and find time for it.",
     "Morning brief",
-    "Start with the most important thing I promised someone. Check my notes for deadlines and suggest a focused block of time. Keep the brief under 100 words.",
+    "Start with the most important thing I promised someone. Check the details I provide for deadlines and suggest a focused block of time. Keep the brief under 100 words.",
   ],
   [
     "Wrap up my day",
@@ -44,7 +44,7 @@ const presets = [
     "Just chat",
     "Ask questions and save a preference.",
     "Personal assistant",
-    "Help me think through questions. Use my notes when relevant and ask a short follow-up if anything is unclear.",
+    "Help me think through questions. Use the context I provide and ask a short follow-up if anything is unclear.",
   ],
   ["Create your own agent", "Start with a name and instructions.", "", ""],
 ];
@@ -66,7 +66,7 @@ let state = { revision: 0, agents: [], live: false },
   editSlot = -1,
   busy = false;
 let toastTimer;
-const storageKey = "ansi-assistant.v2";
+let storageKey = "ansi-assistant.v2";
 function cache(action, key, value) {
   try {
     return action === "get" ? localStorage.getItem(key) : localStorage.setItem(key, value);
@@ -87,30 +87,23 @@ function toast(text, ms = 4200) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
-async function request(path, data) {
-  const res = await fetch(
-    path,
-    data
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Ansi-Assistant": "1" },
-          body: JSON.stringify({ revision: state.revision, ...data }),
-        }
-      : { cache: "no-store" },
-  );
-  if (!res.headers.get("content-type")?.includes("application/json"))
-    throw Error("The service is unavailable. Reopen this page to reconnect.");
-  const result = await res.json();
-  if (!res.ok) throw Error(result.error || "Could not save your work.");
-  return result;
-}
 async function write(data) {
   if (busy) return false;
+  clearTimeout(draftTimer);
+  if (state.pending) {
+    toast("Wait for the current turn to finish, or cancel it first.");
+    return false;
+  }
+  if (data.approved) toast("Checking your model and starting ansi…", 600000);
   busy = true;
+  main.inert = true;
   document.body.setAttribute("aria-busy", "true");
   try {
-    if (hosted) state = await request(data.prompt ? "/api/chat" : "/api/state", data);
-    else {
+    if (hosted) {
+      await draftWrites;
+      state = await request(data.prompt ? "/api/chat" : "/api/state", data);
+      followTurn();
+    } else {
       const changed = { ...state, agents: data.agents, revision: state.revision + 1 };
       if (cache("set", storageKey, JSON.stringify(changed)) === null)
         toast("Browser storage is unavailable. Download your files before closing the tab.");
@@ -119,9 +112,11 @@ async function write(data) {
     return true;
   } catch (e) {
     toast(e.message, 8500);
+    if (step) setTimeout(() => saveDraft(true), 0);
     return false;
   } finally {
     busy = false;
+    main.inert = false;
     document.body.removeAttribute("aria-busy");
   }
 }
@@ -131,7 +126,7 @@ function blank(kind = 0) {
     kind,
     name: presets[kind][2],
     instructions: presets[kind][3],
-    model: "",
+    model: profiles.find((p) => p.default && p.ready)?.name || "",
     enabled: true,
     calendar: false,
     telegram: false,
@@ -153,6 +148,8 @@ function slug(a) {
       .slice(0, 55)
       .replace(/^-|-$/g, "") || "my-agent";
   const taken = new Set([...state.agents, ...queue].map((item) => item.id));
+  taken.add("interactive");
+  for (const id of state.retired || []) taken.add(id);
   let id = norm,
     i = 2;
   while (taken.has(id)) id = norm + "-" + i++;
@@ -160,7 +157,7 @@ function slug(a) {
 }
 function manifest(a) {
   const lines = ["---", "name: " + JSON.stringify(a.name.trim() || "Your agent")];
-  if (a.model) lines.push("model: " + a.model);
+  if (a.model) lines.push("model: " + JSON.stringify(a.model));
   if (!a.enabled) lines.push("enabled: false");
   if (a.calendar) lines.push("plugins:", "  calendar: [read]");
   if (a.schedule !== "off") {
@@ -175,6 +172,7 @@ function manifest(a) {
         { daily: "*", weekly: "1", weekdays: "1-5" }[a.schedule] +
         '"',
       "    timezone: " + JSON.stringify(a.timezone),
+      "    catchup: latest",
     );
   }
   return [...lines, "---", a.instructions.trim() || "Your instructions will appear here.", ""].join("\n");
@@ -187,9 +185,8 @@ function download(a) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-const frequency = (a) =>
-  a.schedule === "off" ? "On demand" : scheduleLabels[a.schedule] + " · " + a.time;
-const modelLabel = (a) => models[a.model] || a.model;
+const frequency = (a) => (a.schedule === "off" ? "On demand" : scheduleLabels[a.schedule] + " · " + a.time);
+const modelLabel = (a) => (state.live ? a.model : models[a.model] || a.model);
 const heading = (title, body) =>
   '<h1 id="title" tabindex="-1">' + esc(title) + '</h1><p class="lead">' + body + "</p>";
 const row = (k, v) => '<div class="smallbox"><span>' + esc(k) + "</span><b>" + esc(v) + "</b></div>";
@@ -232,7 +229,7 @@ const miniatures = () =>
 function footer() {
   byId("mode").textContent = state.live ? "LOCAL RUNTIME" : hosted ? "WEB PREVIEW" : "OFFLINE PREVIEW";
   byId("notice").textContent = state.live
-    ? "Messages run through your local ansi installation."
+    ? accessNotice()
     : "Agent files are real. Sample replies and integrations are simulated.";
 }
 function sample(a) {
@@ -279,9 +276,9 @@ function chooseKind(kind) {
   wizard(kind === 3);
 }
 function modelEntry() {
-  const custom = $("[name=model]").value === "customProfile";
+  const custom = !state.live && $("[name=model]").value === "customProfile";
   byId("modelEntry").innerHTML = custom
-    ? '<label class="field">Profile name<input type="text" name="profile" pattern="[a-z0-9][a-z0-9_\\-]{0,62}" required maxlength="63" value="' +
+    ? '<label class="field">Profile name<input type="text" name="profile" pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}" required maxlength="128" value="' +
       esc(draft.model) +
       '" placeholder="my-model" autocomplete="off"></label>'
     : "";
@@ -344,14 +341,23 @@ function wizard(focus = true) {
       "</textarea></label>";
     content +=
       '<label class="field">Model profile' +
-      select("model", models, Object.hasOwn(models, draft.model) ? draft.model : "customProfile") +
+      (state.live
+        ? select("model", liveModels(), draft.model)
+        : select("model", models, Object.hasOwn(models, draft.model) ? draft.model : "customProfile")) +
       '</label><div id="modelEntry"></div>';
-    content +=
-      '<p class="note">' +
-      (draft.model
-        ? "Requires the <code>" + esc(draft.model) + "</code> profile on your ansi host."
-        : "Use the model configured in your ansi workspace.") +
-      "</p>";
+    if (state.live) {
+      content +=
+        '<div class="profiles note">To add a profile or sign in, run <code>./ansi-assistant login</code> in a terminal. ' +
+        "Keep API keys out of this form." +
+        button("profiles", "Refresh profiles", "quiet") +
+        "</div>";
+    } else
+      content +=
+        '<p class="note">' +
+        (draft.model
+          ? "Requires the <code>" + esc(draft.model) + "</code> profile on your ansi host."
+          : "Use the model configured in your ansi workspace.") +
+        "</p>";
     if (editing || editSlot >= 0) back = editing ? "Cancel" : "Review agents";
   } else if (step === 3) {
     content = heading(
@@ -368,7 +374,9 @@ function wizard(focus = true) {
       '</small></span><span class="mono">' +
       (hosted ? "Always on" : "Offline") +
       "</span></div>";
-    content += toggle("calendar", "Read calendar", "Grant read access to a configured calendar plugin.");
+    content += state.live
+      ? '<p class="note">' + accessNotice() + "</p>"
+      : toggle("calendar", "Read calendar", "Preview a read grant. No account is connected.");
     content +=
       '<div class="schedule"><label class="field">When should it run?' +
       select("schedule", scheduleLabels, draft.schedule) +
@@ -380,7 +388,8 @@ function wizard(focus = true) {
         "Preview a paired private chat. No account is connected.",
       );
     } else
-      content += '<p class="note">Scheduled turns require an active ansi runtime and an awake host.</p>';
+      content +=
+        '<p class="note">When your laptop wakes, ansi runs the latest missed routine once. A routine can use your model while this tab is closed.</p>';
     next = editing ? "Save changes" : "Review setup";
   } else {
     content = heading(
@@ -439,9 +448,7 @@ function wizard(focus = true) {
     " / " +
     total +
     '</span><span class="progress">' +
-    Array.from({ length: total }, (_, i) => '<i class="' + (i < current ? "on" : "") + '"></i>').join(
-      "",
-    ) +
+    Array.from({ length: total }, (_, i) => '<i class="' + (i < current ? "on" : "") + '"></i>').join("") +
     '</span></div></div><form id="form">' +
     content +
     '<div class="foot">' +
@@ -461,6 +468,7 @@ function wizard(focus = true) {
   miniatures();
   preview();
   if (focus) gotoTop();
+  saveDraft();
 }
 function timing() {
   byId("timing").innerHTML =
@@ -520,7 +528,10 @@ function preview() {
 }
 function workspace(focus = true) {
   editing = false;
-  step = 0;
+  if (step) {
+    step = 0;
+    saveDraft(true);
+  }
   queue = [];
   editSlot = -1;
   if (!state.agents.length) {
@@ -541,7 +552,7 @@ function workspace(focus = true) {
     .map(
       (item) =>
         '<button type="button" class="agentRow" data-cmd="pick" data-id="' +
-        item.id +
+        esc(item.id) +
         '" aria-pressed="' +
         (item.id === selected) +
         '">' +
@@ -567,21 +578,20 @@ function workspace(focus = true) {
     '</p><div class="facts">' +
     row("Model", modelLabel(a)) +
     row("Calendar", a.calendar ? "Read only" : "No access") +
-    row(
-      "Routine",
-      a.enabled ? frequency(a) + (a.schedule !== "off" ? " · " + a.timezone : "") : "Paused",
-    ) +
+    row("Routine", a.enabled ? frequency(a) + (a.schedule !== "off" ? " · " + a.timezone : "") : "Paused") +
     row("Delivery", a.telegram ? "Web + Telegram preview" : "Web") +
     '</div><div class="tools">' +
     button("download", ico("download") + "Download .md", "quiet") +
     button("pause", a.enabled ? "Pause" : "Resume", "quiet") +
     button("remove", "Remove", "quiet danger") +
     "</div></section>";
-  const tabs = ["chat", "file", "notes"]
+  const keys = ["chat", "file", "notes"];
+  if (state.live && a.schedule !== "off") keys.push("runs");
+  const tabs = keys
     .map((key, i) =>
       button(
         "tab",
-        ["Chat", "Agent file", "Notes"][i],
+        ["Chat", "Agent file", "Notes", "Runs"][i],
         "tab",
         'data-tab="' + key + '" aria-pressed="' + (key === tab) + '"',
       ),
@@ -590,6 +600,7 @@ function workspace(focus = true) {
   main.innerHTML =
     '<section class="manager">' +
     head +
+    (state.startupError ? '<p class="lead" role="alert">' + esc(state.startupError) + "</p>" : "") +
     '<div class="agentList" aria-label="Select an agent">' +
     list +
     "</div>" +
@@ -611,6 +622,10 @@ function workspace(focus = true) {
 }
 function renderPane(a) {
   const pane = byId("pane");
+  if (tab === "runs") {
+    renderRuns(a, pane);
+    return;
+  }
   if (tab === "file") {
     pane.innerHTML =
       '<div class="filePath">agents/' +
@@ -632,12 +647,15 @@ function renderPane(a) {
     return;
   }
   const starter = state.live
-    ? "Send a message to start a new turn."
+    ? "Write a message or try the suggestion below. Review it before sending."
     : a.kind === 3
       ? "Your instructions are saved. Try a sample question or open the agent file to take it with you."
       : "Try a sample question to see how this agent works.";
-  const suggestions =
-    a.kind === 3 ? ["What can you do?", "When do you run?"] : [sample(a)[0], "What can you do?"];
+  const suggestions = state.live
+    ? ["Draft a two-item plan"]
+    : a.kind === 3
+      ? ["What can you do?", "When do you run?"]
+      : [sample(a)[0], "What can you do?"];
   let messages = a.messages
     .map(
       (m) =>
@@ -650,31 +668,54 @@ function renderPane(a) {
         "</p>",
     )
     .join("");
+  if (state.pending?.id === a.id) {
+    messages +=
+      '<div class="label">You</div><p class="user">' +
+      esc(state.pending.prompt) +
+      '</p><p role="status">Waiting for ansi…</p>';
+  }
   if (!messages) messages = "<h2>" + esc(a.name) + "</h2><p>" + starter + "</p>";
   const intro =
-    !state.live && !a.messages.length && a.enabled
+    !state.pending && !a.messages.length && a.enabled
       ? '<div class="chips">' +
         suggestions.map((q, i) => button("prompt", esc(q), "chip", 'data-idx="' + i + '"')).join("") +
         "</div>"
       : "";
-  const controls = a.enabled
-    ? '<form id="composer"><textarea aria-label="Message" maxlength="4000" rows="1" placeholder="' +
-      (state.live ? "Message this agent…" : "Try a demo message…") +
-      '" required></textarea><button type="submit" class="send" aria-label="Send message">' +
-      ico("send") +
-      "</button></form>"
-    : '<div class="smallRow">This agent is paused.' + button("pause", "Resume", "ghost") + "</div>";
+  const controls = state.pending
+    ? '<div class="smallRow">' +
+      (state.pending.id === a.id
+        ? "Working…" + button("cancelTurn", "Cancel turn", "ghost")
+        : "Another agent is working.") +
+      "</div>"
+    : a.enabled
+      ? '<form id="composer"><textarea aria-label="Message" maxlength="4000" rows="1" placeholder="' +
+        (state.live ? "Message this agent…" : "Try a demo message…") +
+        '" required></textarea><button type="submit" class="send" aria-label="Send message">' +
+        ico("send") +
+        "</button></form>"
+      : '<div class="smallRow">This agent is paused.' + button("pause", "Resume", "ghost") + "</div>";
   pane.innerHTML =
     '<div class="chat history" id="messages" role="log">' +
     messages +
     '</div><div class="composeBox">' +
     intro +
+    (a.enabled && a.messages.length && !state.pending && a.schedule === "off"
+      ? '<div class="chips">' + button("routine", ico("clock") + "Make this a routine", "chip") + "</div>"
+      : "") +
     controls +
     '<div class="chatNote"><span>' +
     (state.live ? "Uses your local ansi runtime" : "Sample replies · No model calls") +
     "</span>" +
-    (a.messages.length ? button("clear", "Clear chat", "link") : "") +
-    "</div></div>";
+    (a.messages.length && !state.pending ? button("clear", "Clear chat", "link") : "") +
+    "</div>" +
+    (state.live && a.session ? '<p class="liveNote">Session · ' + esc(a.session) + "</p>" : "") +
+    (state.live && !a.session && a.messages.length
+      ? '<p class="liveNote">Next message starts a new session.</p>'
+      : "") +
+    (state.error?.id === a.id
+      ? '<p class="liveNote"><strong>' + esc(state.error.message) + "</strong></p>"
+      : "") +
+    "</div>";
   const history = byId("messages");
   history.scrollTop = history.scrollHeight;
   pane.querySelectorAll("[data-cmd=prompt]").forEach((el, i) => (el.dataset.question = suggestions[i]));
@@ -691,7 +732,7 @@ function exampleReply(agent, prompt) {
   if (q.includes("what can you do") || q.includes("instructions"))
     return "Here are the instructions you gave me.\n\n" + agent.instructions;
   if (q.includes("my notes") || q.includes("remember"))
-    return agent.notes || "Your notes are empty. Open Notes to save a preference.";
+    return "The Notes tab is private. Add preferences to my instructions to share them with me.";
   if (agent.kind !== 3 && q === sample(agent)[0].toLowerCase())
     return sample(agent)
       .slice(1)
@@ -702,7 +743,7 @@ function exampleReply(agent, prompt) {
 async function send(text) {
   const a = selectedAgent();
   text = text.trim();
-  if (!a.enabled || !text || busy) return;
+  if (!a.enabled || !text || busy || state.pending) return;
   const box = $("#composer textarea");
   box.disabled = true;
   const element = document.createElement("p");
@@ -720,8 +761,8 @@ async function send(text) {
     box.disabled = false;
   }
 }
-const updateAgent = (agent) =>
-  write({ agents: state.agents.map((a) => (a.id === agent.id ? agent : a)) });
+const updateAgent = (agent, approved = false) =>
+  write({ approved, agents: state.agents.map((a) => (a.id === agent.id ? agent : a)) });
 function confirmAction(title, text, label, action) {
   dialog.innerHTML =
     '<form method="dialog"><h2>' +
@@ -750,6 +791,10 @@ async function advance() {
       toast("Add both a name and instructions.");
       return;
     }
+    if (state.live && !profiles.some((p) => p.name === draft.model && p.ready)) {
+      toast("Choose a ready profile. Run ./ansi-assistant login, then refresh profiles.");
+      return;
+    }
     const other = [...state.agents, ...queue].some(
       (a) => a.id !== draft.id && a.name.toLowerCase() === draft.name.toLowerCase(),
     );
@@ -763,12 +808,13 @@ async function advance() {
   }
   if (step === 3) {
     if (editing) {
-      if (await updateAgent(draft)) {
-        tab = "file";
-        workspace();
-        toast("Agent updated.");
-      }
-      return;
+      return reviewLive([draft], async (approved) => {
+        if (await updateAgent(draft, approved)) {
+          tab = "file";
+          workspace();
+          toast("Agent updated.");
+        }
+      });
     }
     draft.id = slug(draft);
     if (editSlot >= 0) queue[editSlot] = draft;
@@ -781,12 +827,14 @@ async function advance() {
   if (step === 4 && queue.length) {
     const count = queue.length,
       last = queue.at(-1).id;
-    if (await write({ agents: [...state.agents, ...queue] })) {
-      selected = last;
-      tab = "chat";
-      workspace();
-      toast(count === 1 ? "Agent created." : count + " agents created.");
-    }
+    return reviewLive(queue, async (approved) => {
+      if (await write({ agents: [...state.agents, ...queue], approved })) {
+        selected = last;
+        tab = "chat";
+        workspace();
+        toast(count === 1 ? "Agent created." : count + " agents created.");
+      }
+    });
   }
 }
 function editQueue(i) {
@@ -846,17 +894,18 @@ document.addEventListener("input", (e) => {
       .forEach((label) => label.classList.toggle("chosen", label.contains(t)));
   } else if (t.name) {
     if (t.name === "model") {
-      draft.model = t.value === "customProfile" ? "" : t.value;
+      draft.model = !state.live && t.value === "customProfile" ? "" : t.value;
       modelEntry();
     } else if (t.name === "profile") draft.model = t.value;
     else draft[t.name] = t.type === "checkbox" ? t.checked : t.value;
     if (t.name === "schedule") timing();
-    if (t.name === "model" || t.name === "profile")
+    if (!state.live && (t.name === "model" || t.name === "profile"))
       $("#form .note").innerHTML = draft.model
         ? "Requires the <code>" + esc(draft.model) + "</code> profile on your ansi host."
         : "Use the model configured in your ansi workspace.";
   }
   preview();
+  saveDraft();
 });
 document.addEventListener("click", async (e) => {
   const target = e.target.closest("[data-cmd]");
@@ -864,7 +913,29 @@ document.addEventListener("click", async (e) => {
   const action = target.dataset.cmd,
     i = Number(target.dataset.index);
   const a = selectedAgent();
+  if (state.pending && ["new", "edit", "pause", "remove", "routine"].includes(action)) {
+    toast("Finish or cancel the current turn before editing agents.");
+    return;
+  }
   switch (action) {
+    case "profiles":
+      try {
+        await loadProfiles();
+        if (!draft.model) draft.model = profiles.find((p) => p.default && p.ready)?.name || "";
+        wizard(false);
+        toast("Profiles refreshed.");
+      } catch (e) {
+        toast(e.message);
+      }
+      break;
+    case "cancelTurn":
+      try {
+        await request("/api/cancel", {});
+        toast("Cancellation requested.");
+      } catch (e) {
+        toast(e.message);
+      }
+      break;
     case "restart":
       if (queue.length || step > 1)
         confirmAction("Restart setup?", "Your unsaved agent drafts will be discarded.", "Restart", () =>
@@ -905,9 +976,17 @@ document.addEventListener("click", async (e) => {
       tab = "chat";
       workspace(false);
       break;
+    case "runs":
+      renderPane(a);
+      break;
+    case "routine":
     case "edit":
       editing = true;
       draft = { ...a };
+      if (action === "routine") {
+        draft.schedule = "weekdays";
+        toast("Review the instructions for each run. Your conversation stays out of the routine.", 7500);
+      }
       editSlot = -1;
       step = 2;
       wizard();
@@ -920,10 +999,13 @@ document.addEventListener("click", async (e) => {
       workspace(false);
       break;
     case "pause":
-      if (await updateAgent({ ...a, enabled: !a.enabled })) {
-        workspace(false);
-        toast(a.enabled ? "Agent paused." : "Agent resumed.");
-      }
+      const changed = { ...a, enabled: !a.enabled };
+      reviewLive([changed], async (approved) => {
+        if (await updateAgent(changed, approved)) {
+          workspace(false);
+          toast(a.enabled ? "Agent paused." : "Agent resumed.");
+        }
+      });
       break;
     case "remove":
       confirmAction(
@@ -951,7 +1033,12 @@ document.addEventListener("click", async (e) => {
       );
       break;
     case "prompt":
-      await send(target.dataset.question);
+      if (state.live) {
+        const box = $("#composer textarea");
+        box.value =
+          "Write a two-item plan in plain text. My project is called Marigold. I have to proofread the draft by 10 and present it at 2. Just return the plan, no tools.";
+        box.focus();
+      } else await send(target.dataset.question);
       break;
     case "jump":
     case "sampleLink":
@@ -966,12 +1053,25 @@ document.addEventListener("click", async (e) => {
 });
 async function openApp() {
   try {
-    if (hosted) state = await request("/api/state");
-    else state = JSON.parse(cache("get", storageKey) || "null") || state;
+    if (hosted) {
+      if (!token) return unlockScreen();
+      state = await request("/api/state");
+      storageKey = "ansi-assistant." + state.workspaceId;
+      if (state.live) {
+        try {
+          await loadProfiles();
+        } catch {
+          profiles = [];
+          toast("Unable to load profiles. Run ./ansi-assistant login, then refresh profiles.", 9000);
+        }
+      }
+    } else state = JSON.parse(cache("get", storageKey) || "null") || state;
     selected = cache("get", storageKey + ".selected") || "";
     footer();
-    workspace(false);
+    if (!(await restoreDraft())) workspace(false);
+    followTurn();
   } catch (e) {
+    if (hosted && !token) return;
     main.innerHTML =
       "<div>" +
       heading("Couldn’t open the workspace.", esc(e.message)) +

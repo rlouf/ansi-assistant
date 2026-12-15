@@ -1,64 +1,72 @@
 # ansi Assistant
 
-A single-user web app for creating and managing [ansi](https://github.com/rlouf/ansi) agents. It opens the installer for an empty workspace. Once you finish setup, the same address opens the workspace directly.
+Create personal agents on your laptop. Give each a job, a model and an optional routine. Return to the same conversation after a restart.
 
-## Start the web app
+Assistant is a standalone web app on [ansi](https://github.com/rlouf/ansi). The web service and journal run locally. Your chosen model can run locally or with a hosted provider.
 
-Unzip the folder and open a terminal there. On a Mac or Linux machine with Python 3.10+ and system time zones, run the launcher.
+![Two agents and a real reply from a local model](docs/workspace-1350.png)
+
+## First conversation
+
+Use a private terminal on Apple Silicon macOS or Linux (x86-64 or arm64), with Python 3.10+ and system time zones. From this checkout run
+
+```sh
+./ansi-assistant setup --chat-only
+```
+
+This checks for ansi 0.10.1. If needed, it asks before installing a checksum-verified copy under `~/.local/share/ansi-assistant/`. It leaves your PATH and shell profile alone. Chat-only mode uses real models with shell execution disabled. No VM is required.
+
+1. Paste the terminal’s unlock code into the browser. Rerunning the command shows the address and code for the running service.
+2. Choose **Create your own agent**. Try “Planning partner” with the instructions “Help me write a short plan using only the text I supply. Respond in plain text without any tools.”
+3. Pick an existing model profile. If you need one, run `./ansi-assistant login` in a terminal to start `ansi init`, then click **Refresh profiles**. Enter credentials only in the provider setup flow. Assistant saves the selected profile name and leaves your default unchanged.
+4. Keep **On demand**, review the agent file and choose **Open workspace**. Read the live access prompt. Approval checks your profile with the provider and starts the runtime. Checks and subsequent runs may incur charges.
+5. Click **Draft a two-item plan** to fill the message box. Review and send it. Ask “What’s my project’s name?” in the same chat. Switch agents to start a separate conversation.
+
+You can close the tab or terminal. The service stays up until stopped or the computer shuts down. Rerun the same command after a reboot. To use a different port, add `--port 3790` on first start. Add `--no-open` to skip opening the browser.
+
+## Try it offline
 
 ```sh
 ./ansi-assistant
+./ansi-assistant export > assistant.html
 ```
 
-Open [127.0.0.1:3784](http://127.0.0.1:3784/). You can close the browser and the terminal. Running the command again reports the same address. If your unzip tool removed the executable bit, use `python3 assistant.py` in place of `./ansi-assistant`.
+The first command launches the demo on loopback. The second builds a portable HTML file from the same UI sources. Open that file in a browser to try the setup and sample conversations without a service. The HTML stores changes in browser storage when available. It contains no workspace data. Neither demo contacts a model.
+
+The demo writes real Markdown definitions. **Download .md** includes instructions, model, schedules and any preview calendar grant. Review these settings before sharing or loading a file elsewhere. Notes and chat history stay out of the download.
+
+## Manage the service
+
+| Mode | Start or resume | Port | Data directory under `~/.local/share/ansi-assistant` |
+| --- | --- | --- | --- |
+| Demo | `./ansi-assistant` | 3784 | `demo/` |
+| Real model, shell disabled | `./ansi-assistant setup --chat-only` | 3786 | `chat/` |
+| Real model with VM tools | `./ansi-assistant setup --live` | 3785 | `live/` |
+
+Use matching mode flags for each command. Omit the flag for the demo.
 
 ```sh
-./ansi-assistant status
-./ansi-assistant stop
+./ansi-assistant status --chat-only
+./ansi-assistant restart --chat-only
+./ansi-assistant stop --chat-only
 ```
 
-The service stays up until stopped or the machine shuts down. Restart it with the same command after a reboot. To run it under an existing login service manager, use `./ansi-assistant serve` as its foreground command. The launcher leaves login items and shell profiles alone.
+Use `serve` to run in the foreground. An optional `--data PATH` must point to a dedicated private directory (mode 0700). Each directory belongs to one mode. Stopping Assistant also stops its own scheduler. Other ansi session databases are independent.
 
-## Create agents
+**VM mode** lets agents run commands and modify files in the shared Assistant project. Use a trusted machine. Install vfkit on Apple Silicon or [QEMU and KVM](https://github.com/rlouf/ansi/blob/main/crates/shell/LINUX.md) on Linux. First use can download and prepare a VM image. See the [upstream Linux guest startup note](https://github.com/rlouf/ansi/blob/main/docs/quickstart.md#linux-vm-startup) for a known issue with 0.10.1. Chat-only mode works independently.
 
-1. Choose a starter or **Create your own agent**. Give the agent a name and instructions. The preview shows its filename and Markdown.
-2. Select a model profile that exists in your ansi configuration, or keep the workspace default. Decide whether to grant the `calendar` plugin read access and when to run the agent. Schedules use the time zone of the browser that creates them.
-3. On **Review setup**, add another agent if you want. Open the workspace to save all definitions together.
-4. Switch agents to see their conversations, inspect their files and keep notes. Edit, pause, resume or remove an agent from the same screen. Renaming an existing agent preserves its filename.
+## Keep a routine
 
-The standard preview uses sample replies. It never calls a model or contacts Telegram or your calendar. **Download .md** gives you a real agent definition. Place it under `agents/` in an ansi project and check it with `ansi agents`. Review schedules and permissions before loading a file into a running project. A read grant requires a separately configured plugin called `calendar`. Telegram pairing is illustrated only.
+After a reply, choose **Make this a routine**. Review the agent’s instructions and include the context each run needs. A scheduled run starts separately from the chat. The app leaves the transcript and private notes out of the instructions. Choose weekdays, every day or Mondays in the displayed time zone. Review the Markdown and save. Live schedules can call your model with the browser closed.
 
-## Use your own runtime
+The ansi scheduler runs the most recent missed occurrence once when it catches up. A sleeping laptop cannot deliver an on-time alert. Use **Runs** to inspect the five most recent scheduled results, **Pause** to disable the agent, or **Edit → On demand** to remove the schedule.
 
-The optional live mode uses your local ansi CLI and its configured model. It is intended for a trusted, single-user Mac or Linux host. The server binds to loopback and has no account system. Keep it private. Do not forward the port or expose it to other users. Model calls may incur charges, run tools and modify files in the assistant workspace.
+## Privacy and limits
 
-Check the [ansi prerequisites](https://rlouf.github.io/ansi/reference/quickstart/), configure a provider with `ansi init` and check your setup with `ansi doctor`. Then launch a separate live workspace.
+- Keep the service on its loopback address. Anyone with the browser code or access to your OS account can use the workspace. A restart rotates the code. Keep terminal output private.
+- Think of agents as separate chats in one shared project. In VM mode they can see files in that project. The app grants no integration plugins. Calendar and Telegram in the demo are simulations.
+- State, setup drafts, private notes and the ansi journal are local plaintext. Model checks, restarts of a configured live workspace, messages and routines may contact the provider. Keep secrets out of instructions and messages.
+- One browser-initiated live turn runs at a time. Cancel from the chat, or reopen it to check the journal before retrying. Changing a definition starts a new conversation on the next message and leaves earlier messages visible. **Clear chat** removes the web history. The runtime keeps its journal.
+- v0 covers setup, chat and routines. Third-party account integrations, external watches, agent publishing and automatic startup at login are outside this version.
 
-```sh
-./ansi-assistant start --live --port 3785
-./ansi-assistant status --live --port 3785
-```
-
-Open [127.0.0.1:3785](http://127.0.0.1:3785/). Enter the name of an installed model profile with **Another profile** if needed. No credentials go in the web form. Creating an agent writes its definition to the managed workspace and asks ansi to reload. New messages start or resume a named session using the selected agent. After changing its definition, the next turn starts a new session. The web app keeps earlier messages visible. Clear chat starts a fresh conversation. The Notes tab is for personal notes and does not inject them into prompts.
-
-The runtime manages schedules while the host is awake. Its recorded runs are available in the terminal with `ansi ls` in the workspace. The chat tab displays turns submitted through this app. The web app currently accepts one live turn at a time.
-
-```sh
-./ansi-assistant stop --live --port 3785
-```
-
-Stopping the web service leaves any separate ansi runtime alone. To stop the runtime too, finish active work and run `ansi runtime stop` from the corresponding workspace.
-
-## Storage
-
-Data is under `~/.local/share/ansi-assistant/demo/` for the preview and `~/.local/share/ansi-assistant/live/` for live mode. Each directory contains app state in `state.json`, service metadata and logs, and the managed project in `workspace/`. Edit definitions from the web app. State and conversations are local plaintext. Removing an agent removes its app record and managed file. ansi keeps its own session journal.
-
-Use `--data PATH` for a dedicated custom data directory. Keep the same flags for start, status and stop. Keep demo and live data separate. For a portable offline preview, run `./ansi-assistant export > assistant.html`. This file uses the browser's local storage when available and has no connection to the server.
-
-## Checks
-
-```sh
-python3 -m unittest -v
-```
-
-The tests use temporary directories and do not call a model. The live chat path has also been checked against ansi 0.10.1 with a scripted local model.
+See [development and verification](docs/development.md) for tests, screenshots, runtime details and recovery.

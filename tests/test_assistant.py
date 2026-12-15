@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from assistant import Workspace, agent_file, page, validate
+from ansi_assistant.page import page
+from ansi_assistant.workspace import Workspace, agent_file, validate
 
 
 def example():
@@ -75,7 +76,7 @@ class TestApp(unittest.TestCase):
         self.assertEqual(f.read_text(), "original")
 
     def test_preview_has_no_cli(self):
-        with patch("assistant.subprocess.run") as call:
+        with patch("ansi_assistant.runtime.subprocess.run") as call:
             self.app.commit([example()])
             with self.assertRaises(ValueError):
                 self.app.chat({"id": "research", "revision": 1, "prompt": "hello"})
@@ -84,21 +85,22 @@ class TestApp(unittest.TestCase):
         self.assertIn(b"const hosted = true", page())
 
     def test_live_resume_uses_agent_and_pipes_prompt(self):
-        self.app.commit([example()])
-        self.app.cli = "ansi"
-        with patch("assistant.subprocess.run") as run:
+        from ansi_assistant.runtime import Runtime
+
+        runtime = Runtime("ansi", self.root)
+        session = "assistant-" + "a" * 24
+        with patch("ansi_assistant.runtime.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = "Reply"
-            for revision in (1, 2):
-                self.app.chat(
-                    {"revision": revision, "id": "research", "prompt": "--name"}
+            for resume in (False, True):
+                self.assertEqual(
+                    runtime.turn("research", session, resume, "--name"), "Reply"
                 )
                 arguments = run.call_args.args[0]
                 self.assertEqual(arguments[3:5], ["--agent", "research"])
+                self.assertEqual(arguments[5], "--resume" if resume else "--name")
                 self.assertEqual(arguments[-1], "-")
                 self.assertEqual(run.call_args.kwargs["input"], "--name")
-            self.assertIn("--resume", arguments)
-            self.assertEqual(len(self.app.state["agents"][0]["messages"]), 2)
 
     def test_agent_display_name_is_quoted(self):
         a = dict(example(), name='Study: "French"')

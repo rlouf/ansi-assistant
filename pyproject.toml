@@ -1,0 +1,16 @@
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "ansi-assistant"
+version = "0.1.0"
+description = "A local web workspace for personal agents on ansi"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+ansi-assistant = "ansi_assistant.__main__:main"
