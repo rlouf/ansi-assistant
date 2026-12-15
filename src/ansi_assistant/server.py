@@ -4,14 +4,26 @@ import json
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 from .page import page
 from .workspace import LIMIT, Conflict, write_atomic
 
 
-class Server(ThreadingHTTPServer):
+class LoopbackServer(ThreadingHTTPServer):
+    def __init__(self, port, handler):
+        super().__init__(("127.0.0.1", port), handler)
+
+    def server_bind(self):
+        # HTTPServer normally calls getfqdn() after binding. Reverse DNS can
+        # stall on macOS, and our only valid host is the numeric address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+class Server(LoopbackServer):
     def __init__(self, port, app):
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__(port, Handler)
         self.app = app
         self.host = f"127.0.0.1:{self.server_port}"
         self.instance = secrets.token_hex(16)

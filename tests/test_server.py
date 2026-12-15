@@ -7,8 +7,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_assistant import example
+
+from ansi_assistant.server import Server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +41,19 @@ def available_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return str(sock.getsockname()[1])
+
+
+class BindingTest(unittest.TestCase):
+    def test_numeric_loopback_never_uses_reverse_dns(self):
+        with (
+            patch(
+                "socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")
+            ),
+            Server(0, None) as server,
+        ):
+            self.assertEqual(server.server_name, "127.0.0.1")
+            self.assertGreater(server.server_port, 0)
+            self.assertEqual(server.host, f"127.0.0.1:{server.server_port}")
 
 
 class ServiceTest(unittest.TestCase):

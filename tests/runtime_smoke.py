@@ -6,13 +6,14 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
 from test_assistant import example
 
 from ansi_assistant.install import find_cli
+from ansi_assistant.server import LoopbackServer
 from ansi_assistant.workspace import Workspace
 
 
@@ -64,7 +65,7 @@ class RuntimeTest(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
-        self.endpoint = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+        self.endpoint = LoopbackServer(0, Endpoint)
         self.endpoint.requests = []
         self.addCleanup(self.endpoint.server_close)
         threading.Thread(target=self.endpoint.serve_forever, daemon=True).start()
