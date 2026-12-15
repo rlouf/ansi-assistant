@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import http.client
 import json
 import os
 import subprocess
@@ -9,7 +10,6 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-from urllib.request import ProxyHandler, Request, build_opener
 
 from .install import check_host, find_cli, root
 from .page import page
@@ -22,15 +22,20 @@ def address(meta):
 
 
 def connect(meta, stop=False):
-    # Never send local control requests through a configured HTTP proxy.
-    url = address(meta)
-    req = (
-        Request(url + "api/stop", data=b"", headers={"X-Stop-Key": meta["key"]})
-        if stop
-        else url + "health"
-    )
-    with build_opener(ProxyHandler({})).open(req, timeout=1) as response:
+    # Connect directly to the numeric loopback address. Local control never
+    # needs proxy discovery, redirects or an HTTPS trust store.
+    conn = http.client.HTTPConnection("127.0.0.1", int(meta["port"]), timeout=1)
+    try:
+        if stop:
+            conn.request("POST", "/api/stop", headers={"X-Stop-Key": meta["key"]})
+        else:
+            conn.request("GET", "/health")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise OSError("Unexpected response from the Assistant port.")
         return json.load(response)
+    finally:
+        conn.close()
 
 
 def running(marker, mode):
@@ -38,7 +43,7 @@ def running(marker, mode):
         meta = json.loads(marker.read_text())
         if meta["mode"] == mode and connect(meta)["instance"] == meta["instance"]:
             return meta
-    except (OSError, KeyError, ValueError):
+    except (OSError, KeyError, ValueError, http.client.HTTPException):
         pass
     return None
 

@@ -14,20 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def launch(data, command="start", *args, check=True):
-    return subprocess.run(
-        [
-            str(ROOT / "ansi-assistant"),
-            command,
-            "--data",
-            str(data),
-            "--no-open",
-            *args,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=check,
-    )
+    args = [
+        str(ROOT / "ansi-assistant"),
+        command,
+        "--data",
+        str(data),
+        "--no-open",
+        *args,
+    ]
+    try:
+        return subprocess.run(
+            args, capture_output=True, text=True, timeout=15, check=check
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Never print service.json or command output, which contain unlock codes.
+        files = sorted(p.name for p in Path(data).iterdir())
+        raise AssertionError(
+            f"Launcher timed out during {command}. Output received: {bool(exc.output)}. Created files: {files}"
+        ) from exc
 
 
 def available_port():
