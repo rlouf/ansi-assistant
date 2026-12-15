@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -17,7 +18,14 @@ class Runtime:
         self.chat_only = chat_only
         self.env = dict(os.environ, ANSI_SESSION_STORE=str(home / "sessions.sqlite"))
         if chat_only:
-            self.env["ANSI_SHELL_CONTROLLER"] = "/bin/false"
+            # ansi resolves this path at startup. Never trust the user's PATH
+            # or fall back to a real shell if the system utility is absent.
+            controller = shutil.which("false", path="/usr/bin:/bin")
+            if not controller:
+                raise ValueError(
+                    "Chat-only mode requires /usr/bin/false or /bin/false."
+                )
+            self.env["ANSI_SHELL_CONTROLLER"] = controller
         self.child = None
 
     def command(self, *args, project=None):
@@ -124,9 +132,12 @@ class Runtime:
                 time.sleep(0.2)
                 if self.status():
                     return
-            raise ValueError(
-                "Runtime startup failed. Check ansi doctor or use --chat-only."
+            hint = (
+                "Run ansi doctor."
+                if self.chat_only
+                else "Run ansi doctor or use --chat-only."
             )
+            raise ValueError(f"Runtime startup failed. {hint}")
         except BaseException:
             if self.child.poll() is None:
                 self.child.terminate()

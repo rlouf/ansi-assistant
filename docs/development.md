@@ -34,7 +34,7 @@ The runtime test uses a fresh HOME, a scripted Chat Completions endpoint on loop
 - `src/ansi_assistant/__main__.py` owns the launcher, service lock and lifecycle. `install.py` pins the release and checksums for three host targets.
 - `server.py` serves the UI and authenticated API on IPv4 loopback. The browser exchanges the private code for a token stored in the tab’s session storage. The CLI has a separate shutdown key.
 - `workspace.py` validates browser input and renders definitions. It checks for external edits, validates proposed live files with `ansi agents --json`, checks each newly enabled or changed profile and restores previous files on reload errors. The server owns live session references and reads completed turns from the journal.
-- `runtime.py` invokes the CLI without a shell. It passes messages through stdin, uses a dedicated `ANSI_SESSION_STORE` and starts `ansi runtime serve` for schedules. Chat-only mode sets `ANSI_SHELL_CONTROLLER=/bin/false`.
+- `runtime.py` invokes the CLI without a shell. It passes messages through stdin, uses a dedicated `ANSI_SESSION_STORE` and starts `ansi runtime serve` for schedules. Chat-only mode points `ANSI_SHELL_CONTROLLER` at the system `false` executable in `/usr/bin` or `/bin`. Startup stops if neither is available.
 - `page.py` assembles `web/` into the served or exported page. The browser test compares the preview to the actual Markdown written by Python.
 
 ## Recover a workspace

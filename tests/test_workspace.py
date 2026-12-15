@@ -20,6 +20,16 @@ class LiveWorkspace(unittest.TestCase):
         self.agent = dict(example(), model="local", schedule="off")
         self.path = self.app.defs / "research.md"
 
+    def test_chat_only_requires_a_system_controller(self):
+        with patch("ansi_assistant.runtime.shutil.which") as which:
+            which.return_value = "/usr/bin/false"
+            runtime = Runtime("ansi", self.root, chat_only=True)
+            which.assert_called_once_with("false", path="/usr/bin:/bin")
+            self.assertEqual(runtime.env["ANSI_SHELL_CONTROLLER"], "/usr/bin/false")
+            which.return_value = None
+            with self.assertRaisesRegex(ValueError, "Chat-only mode requires"):
+                Runtime("ansi", self.root, chat_only=True)
+
     def test_live_requires_approval_and_never_grants_plugins(self):
         with self.assertRaisesRegex(ValueError, "approve"):
             self.app.commit([self.agent])
