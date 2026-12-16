@@ -6,14 +6,18 @@ import hashlib
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import webbrowser
 from pathlib import Path
 
-from .install import check_host, find_cli, root
+from . import onboarding, service
+from .install import VERSION, check_host, find_cli, prepare_boot, root
+from .journal import checkpoint
 from .page import page
+from .runtime import Runtime
 from .server import Server
 from .workspace import Workspace, write_atomic
 
@@ -51,6 +55,10 @@ def running(marker, mode):
 
 def announce(meta, open_browser):
     print(f"ansi Assistant ({meta['mode']}) is running at {address(meta)}")
+    if meta["mode"] == "live":
+        print(
+            "Web service ready. Use doctor --profile NAME to check the provider. Send a message to verify an agent reply."
+        )
     print("Browser unlock code:", meta["code"], flush=True)
     if open_browser:
         webbrowser.open(address(meta))
@@ -78,13 +86,14 @@ def serve(marker, port, mode, cli, background, project):
             write_atomic(marker, json.dumps(meta))
             if not background:
                 announce(meta, False)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
                 server.serve_forever(poll_interval=0.1)
             except KeyboardInterrupt:
                 pass
             finally:
                 marker.unlink(missing_ok=True)
-                if app.runtime:
+                if app.runtime and not app.journal_error:
                     with app.lock:
                         app.runtime.stop()
 
@@ -140,18 +149,66 @@ def stop(marker, meta):
     raise ValueError("Shutdown is still pending. Check status before restarting.")
 
 
+def doctor(args, data, meta):
+    check_host()
+    cli = find_cli()
+    prepare_boot()
+    print(f"VM prerequisites and ansi {VERSION} available.")
+    file = data / "state.json"
+    state = json.loads(file.read_text()) if file.exists() else {}
+    checkpoint(data / "sessions.sqlite", state.get("journal"))
+    runtime = Runtime(cli, data)
+    runtime.project.mkdir(mode=0o700, exist_ok=True)
+    ready = runtime.check_credentials()
+    print("Configured profiles with credentials:", ", ".join(sorted(ready)) or "none")
+    if args.service_check and not ready:
+        raise ValueError(
+            "Run ansi-assistant login first. The service needs persistent credentials."
+        )
+    if state.get("pending"):
+        print(
+            "Pending message preserved. Check its status in the workspace before retrying."
+        )
+    print("Web service:", "running" if meta else "stopped")
+    print(
+        "Runtime:", "running" if meta and runtime.status() else "stopped or not started"
+    )
+    if args.profile:
+        runtime.check_model(args.profile)
+        print("Provider check passed. Send a message to test the full agent.")
+    else:
+        print(
+            "No provider request made. Use doctor --profile NAME for a live check (may incur charges)."
+        )
+
+
+def wait_service(marker, mode):
+    for _ in range(600):
+        meta = running(marker, mode)
+        if meta:
+            return meta
+        time.sleep(0.2)
+    raise ValueError(
+        "Service still starting or failed. Check systemctl --user status and rerun status --live."
+    )
+
+
 def run(args):
+    if args.always_on and args.command != "setup":
+        raise ValueError("Use setup --always-on to enable a Linux service.")
+    if args.profile and args.command != "doctor":
+        raise ValueError("Use doctor --profile NAME.")
     if args.command == "export":
         sys.stdout.buffer.write(page(False))
         return
     if args.command == "login":
-        cli = find_cli()
+        cli = find_cli(install=True)
         print(
             "ansi init can contact your provider and update your personal model profiles."
         )
-        subprocess.run([cli, "init"], check=True)
+        onboarding.login(cli)
         return
-    live = args.live or args.command == "setup"
+    live = args.live or args.command in ("setup", "doctor", "disable-service")
     mode = "live" if live else "demo"
     port = args.port if args.port is not None else {"demo": 3784, "live": 3785}[mode]
     if not 1 <= port <= 65535:
@@ -173,6 +230,27 @@ def run(args):
         )
     marker = data / "service.json"
     meta = running(marker, mode)
+    if args.command == "doctor":
+        return doctor(args, data, meta)
+    if args.command == "disable-service":
+        return service.disable(data)
+    unit = service.unit_path(data)
+    managed = live and service.managed(unit)
+    if args.always_on:
+        if meta:
+            raise ValueError(
+                "Stop the live service first with stop --live, then retry setup --always-on."
+            )
+        check_host()
+        find_cli(install=True)
+        prepare_boot()
+        service.enable(project, data, port)
+        return announce(wait_service(marker, mode), not args.no_open)
+    if managed and args.command not in ("status", "serve"):
+        if args.command == "stop":
+            return service.ctl("stop", unit.name)
+        service.ctl("restart" if args.command == "restart" else "start", unit.name)
+        return announce(wait_service(marker, mode), not args.no_open)
     if args.command in ("status", "stop"):
         if not meta:
             print(f"No {mode} service running.")
@@ -187,8 +265,33 @@ def run(args):
         meta = None
     if not meta:
         if mode == "live":
-            check_host()
+            while True:
+                try:
+                    check_host()
+                    break
+                except ValueError as exc:
+                    if args.command != "setup" or not sys.stdin.isatty():
+                        raise
+                    print(exc)
+                    if input(
+                        "Fix the prerequisite in another terminal. Retry now? [y/N] "
+                    ).strip().lower() not in ("y", "yes"):
+                        raise
         cli = find_cli(install=args.command == "setup") if mode != "demo" else None
+        if mode == "live":
+            prepare_boot()
+        if (
+            args.command == "setup"
+            and sys.stdin.isatty()
+            and not (Path.home() / ".ansi/models.toml").exists()
+        ):
+            if onboarding.codex_available():
+                print("Found a ChatGPT login for Codex.")
+            if input("Set up a model profile now? [y/N] ").strip().lower() in (
+                "y",
+                "yes",
+            ):
+                onboarding.login(cli)
         if args.command == "serve":
             serve(marker, port, mode, cli, args.background, project)
             return
@@ -199,6 +302,16 @@ def run(args):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="ansi-assistant 0.2.0")
+    parser.add_argument(
+        "--always-on",
+        action="store_true",
+        help="Enable a Linux user service during setup",
+    )
+    parser.add_argument(
+        "--profile", help="Verify this profile with the provider during doctor"
+    )
+    parser.add_argument("--service-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "command",
         nargs="?",
@@ -207,6 +320,8 @@ def main():
             "start",
             "setup",
             "login",
+            "doctor",
+            "disable-service",
             "serve",
             "status",
             "stop",

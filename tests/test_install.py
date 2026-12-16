@@ -22,8 +22,8 @@ class InstallTest(unittest.TestCase):
             install.check_host()
         with (
             patch.object(install, "target", return_value="x86_64-unknown-linux-gnu"),
-            patch("os.access", return_value=False),
-            self.assertRaisesRegex(ValueError, "KVM"),
+            patch("builtins.open", side_effect=PermissionError),
+            self.assertRaisesRegex(ValueError, "kvm"),
         ):
             install.check_host()
 

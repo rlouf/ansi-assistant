@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+file=$0
+while [ -L "$file" ]; do
+    dest=$(readlink "$file")
+    case "$dest" in
+        /*) file=$dest ;;
+        *) file=$(dirname "$file")/$dest ;;
+    esac
+done
+exec "$(dirname "$file")/../python/bin/python3" -IB -m ansi_assistant "$@"

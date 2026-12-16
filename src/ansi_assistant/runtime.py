@@ -6,6 +6,9 @@ import re
 import subprocess
 import time
 
+from .install import boot_path
+from .markdown import parse_agent
+
 PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 SESSION = re.compile(r"assistant-[a-f0-9]{24}")
 
@@ -15,6 +18,12 @@ class Runtime:
         self.cli = cli
         self.project = home / "workspace"
         self.env = dict(os.environ, ANSI_SESSION_STORE=str(home / "sessions.sqlite"))
+        boot = boot_path()
+        if boot.is_dir():
+            self.env.update(
+                MINIMAL_VM_KERNEL=str(boot / "vmlinuz"),
+                MINIMAL_VM_INITRD=str(boot / "initramfs.cpio.gz"),
+            )
         self.child = None
 
     def command(self, *args, project=None):
@@ -94,11 +103,25 @@ class Runtime:
         if self.child:
             self.child.poll()
 
+    def check_credentials(self):
+        required = set()
+        for path in (self.project / "agents").glob("*.md"):
+            agent = parse_agent(path.stem, path.read_text(encoding="utf-8"))
+            if agent["enabled"]:
+                required.add(agent["model"])
+        ready = {p["name"] for p in self.profiles() if p["ready"]}
+        if required - ready:
+            raise ValueError(
+                "Enabled agents need available model credentials. Run ansi-assistant login and retry."
+            )
+        return ready
+
     def activate(self, enabled):
         if not enabled:
             # ansi rejects a reload with zero enabled agents.
             self.stop()
             return
+        self.check_credentials()
         if self.status():
             if self.run("runtime", "reload", timeout=30).returncode:
                 raise ValueError(

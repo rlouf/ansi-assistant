@@ -156,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif data is None and self.path == "/api/changes":
                     result = {
                         "revision": app.state["revision"],
-                        "syncError": app.sync_error,
+                        "syncError": app.journal_error or app.sync_error,
                     }
                 elif self.path == "/api/draft":
                     path = app.home / "draft.json"
@@ -182,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                     slug = self.path.removeprefix("/api/runs/")
                     if not any(a["id"] == slug for a in app.state["agents"]):
                         raise ValueError("Unknown agent.")
+                    app.journal()
                     result = app.runtime.runs(slug)
                 elif data is not None and self.path == "/api/state":
                     app.check_revision(data)
@@ -191,12 +192,14 @@ class Handler(BaseHTTPRequestHandler):
                     (app.home / "draft.json").unlink(missing_ok=True)
                 elif data is not None and self.path == "/api/chat":
                     result = app.chat(data)
-                elif data is not None and self.path == "/api/cancel":
+                elif data is not None and self.path in ("/api/cancel", "/api/dismiss"):
                     if data["revision"] != app.state["revision"]:
                         raise Conflict(
                             "The active turn changed. Reload before cancelling."
                         )
-                    result = app.cancel()
+                    result = (
+                        app.cancel() if self.path == "/api/cancel" else app.dismiss()
+                    )
                 else:
                     return self.respond({"error": "Not found."}, 404)
             self.respond(result)

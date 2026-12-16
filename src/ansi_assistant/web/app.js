@@ -347,7 +347,7 @@ function wizard(focus = true) {
       '</label><div id="modelEntry"></div>';
     if (state.live) {
       content +=
-        '<div class="profiles note">To add a profile or sign in, run <code>./ansi-assistant login</code> in a terminal. ' +
+        '<div class="profiles note">To add a profile or sign in, run <code>ansi-assistant login</code> in a terminal. ' +
         "Keep API keys out of this form." +
         button("profiles", "Refresh profiles", "quiet") +
         "</div>";
@@ -691,7 +691,7 @@ function renderPane(a) {
   const controls = state.pending
     ? '<div class="smallRow">' +
       (state.pending.id === a.id
-        ? "Working…" + button("cancelTurn", "Cancel turn", "ghost")
+        ? (state.stalled ? button("dismissTurn", "Stop waiting", "ghost") : "Working…") + button("cancelTurn", "Cancel turn", "ghost")
         : "Another agent is working.") +
       "</div>"
     : a.enabled
@@ -799,7 +799,7 @@ async function advance() {
       return;
     }
     if (state.live && !profiles.some((p) => p.name === draft.model && p.ready)) {
-      toast("Choose a ready profile. Run ./ansi-assistant login, then refresh profiles.");
+      toast("Choose a ready profile. Run ansi-assistant login, then refresh profiles.");
       return;
     }
     const other = [...state.agents, ...queue].some(
@@ -934,6 +934,18 @@ document.addEventListener("click", async (e) => {
       } catch (e) {
         toast(e.message);
       }
+      break;
+    case "dismissTurn":
+      confirmAction("Stop waiting for this message?", "Check the journal first. This starts a new session on the next message and leaves earlier chat visible. Any work already submitted may still finish.", "Stop waiting", async () => {
+        try {
+          state = await request("/api/dismiss", {});
+          followTurn();
+          showFileStatus(state.syncError);
+          workspace(false);
+        } catch (e) {
+          toast(e.message);
+        }
+      });
       break;
     case "cancelTurn":
       try {
@@ -1071,7 +1083,7 @@ async function openApp() {
           await loadProfiles();
         } catch {
           profiles = [];
-          toast("Unable to load profiles. Run ./ansi-assistant login, then refresh profiles.", 9000);
+          toast("Unable to load profiles. Run ansi-assistant login, then refresh profiles.", 9000);
         }
       }
     } else state = JSON.parse(cache("get", storageKey) || "null") || state;
