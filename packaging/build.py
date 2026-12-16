@@ -1,6 +1,7 @@
 """Build relocatable archives from verified, unmodified native distributions (Python 3.12+)."""
 
 import argparse
+import gzip
 import hashlib
 import shutil
 import sys
@@ -38,6 +39,8 @@ def source(path, url, expected):
 
 
 def portable(info):
+    info.mtime = 0
+    info.pax_headers.clear()
     info.uid = info.gid = 0
     info.uname = info.gname = ""
     if info.isfile() or info.isdir():
@@ -90,7 +93,13 @@ def build(triple, cache, app):
     shutil.copy(ROOT / "README.md", app)
     archive = ROOT / "dist" / (app.name + ".tar.gz")
     archive.parent.mkdir(exist_ok=True)
-    with tarfile.open(archive, mode="w:gz", compresslevel=5) as tar:
+    with (
+        archive.open("wb") as stream,
+        gzip.GzipFile(
+            filename="", fileobj=stream, mode="wb", mtime=0, compresslevel=5
+        ) as zipped,
+        tarfile.open(fileobj=zipped, mode="w") as tar,
+    ):
         tar.add(app, arcname=app.name, filter=portable)
     checksum = f"{digest(archive)}  {archive.name}\n"
     archive.with_suffix(".gz.sha256").write_text(checksum)

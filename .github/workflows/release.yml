@@ -1,0 +1,47 @@
+name: Build draft release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archives:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: false
+      - name: Build and verify the tag
+        run: |
+          test "v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = "$GITHUB_REF_NAME"
+          make test build
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+            uv run --no-project --python 3.12 python packaging/build.py --target "$target"
+          done
+          cd dist
+          sha256sum --check *.tar.gz.sha256
+          sha256sum *.tar.gz *.whl > SHA256SUMS
+          cat SHA256SUMS
+          tar xf *-x86_64-unknown-linux-gnu.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/ansi-assistant-*/bin/ansi-assistant --version
+      - name: Attach packages to a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+          fi
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.whl dist/SHA256SUMS
