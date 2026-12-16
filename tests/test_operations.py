@@ -26,6 +26,18 @@ class Operations(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_lease_without_endpoint_is_transient_only_on_startup(self):
+        runtime = Runtime("ansi", self.root)
+        with patch.object(
+            runtime, "run", return_value=Mock(stdout='{"status":"degraded"}')
+        ) as run:
+            self.assertFalse(runtime.status(starting=True))
+            with self.assertRaises(ValueError):
+                runtime.status()
+            run.return_value.stdout = '{"status":"degraded","project_root":"/other"}'
+            with self.assertRaises(ValueError):
+                runtime.status(starting=True)
+
     def test_platform_checks(self):
         with (
             patch.object(install, "target", return_value="aarch64-unknown-linux-gnu"),

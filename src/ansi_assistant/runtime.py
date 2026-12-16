@@ -82,9 +82,17 @@ class Runtime:
         if {a["slug"] for a in loaded} != enabled:
             raise ValueError("The enabled agents don’t match the files ansi loaded.")
 
-    def status(self):
+    def status(self, *, starting=False):
         # status exits 1 for a stopped runtime.
         report = json.loads(self.run("runtime", "status", "--json").stdout)
+        # A newly spawned daemon holds its lease before publishing metadata
+        # and accepting control requests. Only tolerate this during startup.
+        if (
+            starting
+            and report["status"] == "degraded"
+            and report.get("project_root") in (None, str(self.project))
+        ):
+            return False
         if report["status"] in ("stopped", "stale"):
             return False
         if report["status"] != "running" or report["project_root"] != str(self.project):
@@ -139,10 +147,11 @@ class Runtime:
         # First VM setup can download and build the guest. Keep the process
         # detached from the invoking terminal, but don't report success early.
         try:
-            deadline = time.monotonic() + 600
+            started = time.monotonic()
+            deadline = started + 600
             while self.child.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.2)
-                if self.status():
+                if self.status(starting=time.monotonic() - started < 15):
                     return
             raise ValueError("Runtime startup failed. Run ansi doctor.")
         except BaseException:
