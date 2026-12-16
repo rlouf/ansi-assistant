@@ -13,6 +13,7 @@ from unittest.mock import patch
 from test_assistant import example
 
 from ansi_assistant.install import find_cli
+from ansi_assistant.onboarding import login
 from ansi_assistant.server import LoopbackServer
 from ansi_assistant.workspace import Workspace
 
@@ -105,6 +106,26 @@ class RuntimeTest(unittest.TestCase):
                 return next(a for a in snapshot["agents"] if a["id"] == slug)
             time.sleep(0.05)
         self.fail("Timed out waiting for an answer")
+
+    def test_compatible_profile_keeps_default(self):
+        with (
+            patch(
+                "builtins.input",
+                side_effect=[
+                    "compatible",
+                    "server",
+                    "model",
+                    f"http://127.0.0.1:{self.endpoint.server_port}",
+                    "quit",
+                ],
+            ),
+            patch("getpass.getpass", return_value="local-test-key"),
+        ):
+            login(find_cli())
+        profiles = {p["name"]: p for p in self.app.runtime.profiles()}
+        self.assertTrue(profiles["unselected"]["default"])
+        self.assertTrue(profiles["server"]["ready"])
+        self.assertNotIn("local-test-key", json.dumps(profiles))
 
     def test_markdown_activation(self):
         path = self.home / "project/.ansi/agents/helper.md"

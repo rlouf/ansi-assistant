@@ -7,9 +7,11 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .journal import checkpoint
 from .markdown import parse_agent
 from .runtime import PROFILE, SESSION, Runtime
 from .sources import Sources, fingerprints
@@ -117,6 +119,7 @@ class Workspace:
     def __init__(self, path, cli=None, *, project=None, personal=None):
         self.sources = Sources(project, personal or Path.home()) if project else None
         self.sync_error = None
+        self.journal_error = None
         self.home = path
         self.project = path / "workspace"
         self.defs = self.project / "agents"
@@ -194,6 +197,7 @@ class Workspace:
                         "messages",
                         "telegram",
                         "session",
+                        "sessionId",
                         "seen",
                     )
                     if key in agent
@@ -205,8 +209,19 @@ class Workspace:
             state = dict(state, agents=metadata)
         return json.dumps(state, ensure_ascii=False, indent=2)
 
+    def journal(self):
+        if self.runtime:
+            return checkpoint(self.home / "sessions.sqlite", self.state.get("journal"))
+
+    def verify_journal(self):
+        try:
+            self.journal()
+        except (ValueError, OSError) as exc:
+            self.journal_error = str(exc)
+        return self.journal_error
+
     def sync(self):
-        if not self.sources or self.state.get("pending"):
+        if not self.sources or self.state.get("pending") or self.verify_journal():
             return
         try:
             files = self.sources.read()
@@ -249,24 +264,30 @@ class Workspace:
                     self.sync_error += f" Could not stop runtime: {stop}"
 
     def snapshot(self):
+        pending = self.state.get("pending")
+        stalled = bool(pending and time.time() - pending.get("progress", 0) > 300)
         return {
+            "stalled": stalled,
             **{
                 k: v
                 for k, v in self.state.items()
-                if k not in ("archive", "sources", "sourceRoot")
+                if k not in ("archive", "sources", "sourceRoot", "journal")
             },
             "globalAgents": [
                 k
                 for k, v in self.state.get("sources", {}).items()
                 if v.startswith("global:")
             ],
-            "syncError": self.sync_error,
+            "syncError": self.journal_error or self.sync_error,
             "live": bool(self.runtime),
             "busy": bool(self.state.get("pending")),
             "startupError": self.startup_error,
         }
 
     def check_revision(self, data):
+        self.journal()
+        if self.journal_error:
+            raise Conflict(self.journal_error)
         self.sync()
         if self.sync_error:
             raise Conflict(self.sync_error)
@@ -298,6 +319,8 @@ class Workspace:
 
     def _save(self, **updates):
         state = {**self.state, **updates, "revision": self.state["revision"] + 1}
+        if self.runtime:
+            state["journal"] = self.journal()
         text = self.serialize(state)
         if len(text.encode()) > LIMIT:
             raise ValueError(
@@ -314,6 +337,7 @@ class Workspace:
             (self.defs / (slug + ".md")).unlink(missing_ok=True)
 
     def commit(self, agents, *, approved=False, incoming=None):
+        self.journal()
         validate(agents)
         previous = {a["id"]: a for a in self.state["agents"]}
         agents = [{k: a[k] for k in FIELDS} for a in agents]
@@ -401,6 +425,8 @@ class Workspace:
                 and agent_file(dict(old, enabled=a["enabled"])) == after[slug]
             ):
                 a.update(session=old["session"], seen=old["seen"])
+                if "sessionId" in old:
+                    a["sessionId"] = old["sessionId"]
             if a["enabled"] and after[slug] != before.get(slug):
                 verify.add(a["model"])
 
@@ -463,6 +489,35 @@ class Workspace:
         return self.snapshot()
 
     def reopen(self):
+        try:
+            current = self.journal()
+            if (
+                self.runtime
+                and not self.state.get("journal")
+                and any(a.get("seen") for a in self.state["agents"])
+            ):
+                # Before the first upgrade checkpoint, match the saved conversation
+                # with the existing journal before starting any scheduled work.
+                if not current:
+                    raise ValueError("Restore the missing journal before upgrading.")
+                rows = {r["name"]: r for r in self.runtime.sessions()}
+                for a in self.state["agents"]:
+                    if a.get("seen"):
+                        row = rows.get(a["session"])
+                        if (
+                            not row
+                            or row["agent"] != a["id"]
+                            or row["turns"] < a["seen"]
+                        ):
+                            raise ValueError(
+                                "Cannot match existing conversations. Restore the original journal."
+                            )
+                self._save()
+            elif current and not self.state.get("journal"):
+                self._save()
+        except (ValueError, OSError) as exc:
+            self.journal_error = str(exc)
+            return
         before = definitions(self.state["agents"])
         self.sync()
         if self.sync_error or before != definitions(self.state["agents"]):
@@ -504,7 +559,9 @@ class Workspace:
             item = dict(agent, session=name, seen=agent.get("seen", 0))
             agents = [item if a is agent else a for a in self.state["agents"]]
             self._save(
-                agents=agents, pending={"id": item["id"], "prompt": text}, error=None
+                agents=agents,
+                pending={"id": item["id"], "prompt": text, "progress": time.time()},
+                error=None,
             )
             self.worker = threading.Thread(
                 target=self._turn, args=(item, text, bool(session)), daemon=True
@@ -525,6 +582,17 @@ class Workspace:
 
     def refresh(self):
         """Read completed turns for this app's named sessions, including CLI follow-ups."""
+        if self.verify_journal():
+            return self.snapshot()
+        try:
+            return self._refresh()
+        except (ValueError, OSError, KeyError) as exc:
+            # Temporarily unavailable sessions must not consume the reservation.
+            result = self.snapshot()
+            result["syncError"] = str(exc)
+            return result
+
+    def _refresh(self):
         self.sync()
         if (
             not self.runtime
@@ -539,39 +607,100 @@ class Workspace:
         for a in self.state["agents"]:
             session = sessions.get(a.get("session"))
             waiting = pending and pending["id"] == a["id"]
+            if not session and a.get("session"):
+                raise ValueError(
+                    "Session missing. Check the journal. Assistant will keep waiting without resending."
+                )
+            if session and (
+                session["turns"] < a.get("seen", 0)
+                or (a.get("sessionId") and session["id"] != a["sessionId"])
+            ):
+                raise ValueError(
+                    "Conversation history changed. Restore the matching journal before continuing."
+                )
             if session and session["agent"] != a["id"]:
                 raise ValueError("The session no longer belongs to this agent.")
             if session and session["status"] in ("running", "queued", "waiting"):
+                if waiting:
+                    evidence = [session["id"], session["status"], session["turns"]]
+                    if pending.get("evidence") != evidence:
+                        pending = dict(pending, evidence=evidence, progress=time.time())
                 agents.append(a)
                 continue
             turns = session["turns"] if session else 0
             seen = a.get("seen", 0)
+            if waiting and turns == seen:
+                raise ValueError("No new journal turn yet. Waiting without resending.")
             answered = False
             if turns > seen:
                 messages = list(a["messages"])
                 for number in range(seen + 1, turns + 1):
                     turn = self.runtime.read_turn(session["id"], number)
+                    if (
+                        waiting
+                        and number == seen + 1
+                        and turn["q"].strip() != pending["prompt"]
+                    ):
+                        raise ValueError(
+                            "The journal reply belongs to a different prompt. Pending work was preserved."
+                        )
                     answered = bool(turn["a"]) and (
                         number != turns or session["status"] == "completed"
                     )
                     if answered:
                         messages.append(turn)
-                a = dict(a, seen=turns, messages=messages)
+                a = dict(a, seen=turns, sessionId=session["id"], messages=messages)
             if waiting:
                 if not answered:
                     error = {
                         "id": a["id"],
                         "message": "No completed reply. Check your model and runtime before sending again.",
                     }
-                if not session:
-                    a = {k: v for k, v in a.items() if k not in ("session", "seen")}
                 pending = None
             agents.append(a)
         if agents != self.state["agents"] or pending != self.state.get("pending"):
             self._save(agents=agents, pending=pending, error=error)
         return self.snapshot()
 
+    def dismiss(self):
+        """End a stalled reservation only after an explicit review. Never replay it."""
+        self.journal()
+        pending = self.state.get("pending")
+        if (
+            self.journal_error
+            or self.worker
+            or not self.snapshot()["stalled"]
+            or not self.runtime
+        ):
+            raise ValueError("Check the journal and wait for the worker to stop first.")
+        agent = next(a for a in self.state["agents"] if a["id"] == pending["id"])
+        session = next(
+            (s for s in self.runtime.sessions() if s["name"] == agent["session"]), None
+        )
+        if session and (
+            session["status"] in ("running", "queued", "waiting")
+            or session["turns"] != agent.get("seen", 0)
+        ):
+            raise ValueError(
+                "This session has work in progress or unread turns. Refresh before continuing."
+            )
+        if not session and agent.get("seen"):
+            raise ValueError("Restore the missing session before continuing.")
+        fresh = {
+            k: v for k, v in agent.items() if k not in ("session", "seen", "sessionId")
+        }
+        self._save(
+            agents=[fresh if a is agent else a for a in self.state["agents"]],
+            pending=None,
+            error={
+                "id": agent["id"],
+                "message": "Stopped waiting. The message was not resent.",
+            },
+        )
+        return self.snapshot()
+
     def cancel(self):
+        self.journal()
         pending = self.state.get("pending")
         if not pending or not self.runtime:
             raise ValueError("There is no turn to cancel.")

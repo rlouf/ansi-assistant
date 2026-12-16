@@ -138,15 +138,21 @@ function followTurn() {
   if (!state.pending || !token) return;
   pollTimer = setTimeout(async () => {
     try {
+      const current = state;
       const next = await request("/api/state");
-      if (next.revision !== state.revision) {
+      if (state !== current) return;
+      showFileStatus(next.syncError || (next.stalled ? "No recorded progress for five minutes. Check the runtime before cancelling. No message was resent." : ""));
+      if (next.revision !== state.revision || next.stalled !== state.stalled) {
         state = next;
         if (tab === "chat" && !step) renderPane(selectedAgent());
         if (state.error) toast(state.error.message, 10000);
       }
       followTurn();
     } catch (e) {
-      toast("Reopen the workspace to reconnect. Your message won’t be resent.");
+      if (token) {
+        showFileStatus("Reconnecting. Your message won’t be resent.");
+        pollTimer = setTimeout(followTurn, 3000);
+      }
     }
   }, 750);
 }

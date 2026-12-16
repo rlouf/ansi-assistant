@@ -1,5 +1,6 @@
 """Find ansi or install a verified, private copy without changing the user's PATH."""
 
+import fcntl
 import hashlib
 import os
 import platform
@@ -10,11 +11,17 @@ import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-VERSION = "0.10.1"
+VERSION = "0.11.0"
 CHECKSUMS = {
-    "aarch64-apple-darwin": "2f269e8adbc2502594368a00ba20cade57f3533d166eba85b45001a0816f4af3",
-    "aarch64-unknown-linux-gnu": "5d126a9ebbc279e97def11e63a3b1a718b2857b0d52833b6993cd1a16005c2b6",
-    "x86_64-unknown-linux-gnu": "98155488434caa2e21f8f838e6527be68531742da605ab6201799d382a3d0871",
+    "aarch64-apple-darwin": "dd926c6906690fe2ecf3564efb3249f070e602ae7731a37ff966f968ff4b9cdf",
+    "aarch64-unknown-linux-gnu": "f7f7e7b7ad3774418a3ee59644b51f5f53fd862c6ba5baeb690f3f0669e55679",
+    "x86_64-unknown-linux-gnu": "8c211540872d9102d11ccc4a8e4905da248c5403304deb4ccd2db1ab4ff686aa",
+}
+
+
+BOOT = {
+    "x86_64": "6b2fa727e47aade719cbf2639540f20dc0a990ee57f1cbc12fa1709a2f0971a4",
+    "aarch64": "dd4396d0ba91754ac5b18ca8afb93a61d1428337ab6b19871d5b255172356aa0",
 }
 
 
@@ -35,17 +42,58 @@ def target():
     return triple
 
 
+def network_rom(qemu):
+    paths = subprocess.run(
+        [qemu, "-L", "help"], check=True, capture_output=True, timeout=10
+    )
+    for line in paths.stdout.splitlines():
+        rom = Path(os.fsdecode(line)) / "efi-virtio.rom"
+        if rom.is_absolute() and rom.is_file() and os.access(rom, os.R_OK):
+            return True
+    return False
+
+
+def check_kvm():
+    try:
+        with open("/dev/kvm", "rb+", buffering=0) as device:
+            if fcntl.ioctl(device, 0xAE00) != 12:
+                raise ValueError("Unsupported KVM API version.")
+    except PermissionError:
+        raise ValueError("Join the kvm group and sign in again before setup.") from None
+    except OSError:
+        raise ValueError(
+            "KVM unavailable. Enable hardware or nested virtualization and check /dev/kvm."
+        ) from None
+
+
 def check_host():
     if target().endswith("darwin"):
         if not shutil.which("vfkit"):
             raise ValueError("Install vfkit with brew install vfkit.")
+        if (
+            subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "kern.hv_support"],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            ).stdout.strip()
+            != b"1"
+        ):
+            raise ValueError(
+                "Hardware virtualization is unavailable. Run directly on an Apple Silicon Mac."
+            )
     else:
-        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            raise ValueError("Enable KVM and check your kvm group membership.")
+        check_kvm()
         arch = target().split("-")[0]
-        if not shutil.which(f"qemu-system-{arch}"):
+        qemu = shutil.which(f"qemu-system-{arch}")
+        if not qemu:
             pkg = "qemu-system-x86" if arch == "x86_64" else "qemu-system-arm"
             raise ValueError(f"Install {pkg} with your package manager.")
+
+        if arch == "aarch64" and not network_rom(qemu):
+            raise ValueError(
+                "Missing efi-virtio.rom. On Ubuntu run sudo apt-get install ipxe-qemu and repeat setup."
+            )
 
 
 def compatible(path):
@@ -58,9 +106,17 @@ def compatible(path):
         return False
 
 
-def download(destination):
+BINARIES = ("ansi", "ansi-runtime", "ansi-acp", "ansi-shell-guest")
+GUEST = ("vmlinuz", "initramfs.cpio.gz")
+
+
+def download(destination, *, boot=False):
     triple = target()
-    archive = f"ansi-{VERSION}-{triple}.tar.gz"
+    arch = triple.split("-")[0]
+    archive = (
+        f"ansi-microvm-{arch}.tar.gz" if boot else f"ansi-{VERSION}-{triple}.tar.gz"
+    )
+    expected = BOOT[arch] if boot else CHECKSUMS[triple]
     url = f"https://github.com/rlouf/ansi/releases/download/v{VERSION}/{archive}"
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
@@ -71,14 +127,14 @@ def download(destination):
                 while chunk := response.read(1024 * 1024):
                     digest.update(chunk)
                     file.write(chunk)
-            if digest.hexdigest() != CHECKSUMS[triple]:
+            if digest.hexdigest() != expected:
                 raise ValueError(
                     "ansi checksum mismatch. No binaries installed. Retry setup."
                 )
             stage = Path(tmp) / "bin"
             stage.mkdir(mode=0o700)
             with tarfile.open(bundle) as tar:
-                for name in ("ansi", "ansi-runtime", "ansi-acp", "ansi-shell-guest"):
+                for name in GUEST if boot else BINARIES:
                     member = tar.getmember(name)
                     if not member.isfile():
                         raise ValueError("Unexpected ansi release contents.")
@@ -87,8 +143,8 @@ def download(destination):
                         (stage / name).open("wb") as out,
                     ):
                         shutil.copyfileobj(source, out)
-                    (stage / name).chmod(0o700)
-            if not compatible(stage / "ansi"):
+                    (stage / name).chmod(0o600 if boot else 0o700)
+            if not boot and not compatible(stage / "ansi"):
                 raise ValueError("The downloaded ansi version cannot run on this host.")
             stage.rename(destination)
         except (OSError, tarfile.TarError, KeyError) as exc:
@@ -97,9 +153,35 @@ def download(destination):
             ) from exc
 
 
+def bundled():
+    return Path(__file__).parent / "_host"
+
+
+def boot_path():
+    return root() / f"boot-{VERSION}-{target().split('-')[0]}"
+
+
+def prepare_boot():
+    directory = boot_path()
+    if not directory.exists():
+        print(f"Preparing verified ansi {VERSION} VM boot files…", flush=True)
+        download(directory, boot=True)
+    if not all((directory / name).is_file() for name in GUEST):
+        raise ValueError(
+            f"Incomplete VM boot files in {directory}. Restore the installation before continuing."
+        )
+
+
 def find_cli(install=False):
     target()
     directory = root() / f"ansi-{VERSION}"
+    if bundled().is_dir():
+        directory = bundled()
+        if not all(
+            os.access(directory / name, os.X_OK) for name in BINARIES
+        ) or not compatible(directory / "ansi"):
+            raise ValueError("Incomplete bundled ansi tools. Reinstall Assistant.")
+        return str(directory / "ansi")
     for path in (directory / "ansi", shutil.which("ansi")):
         if path and compatible(path):
             return str(Path(path).resolve())

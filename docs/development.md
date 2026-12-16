@@ -1,5 +1,9 @@
 # Development and verification
 
+## Build standalone archives
+
+Use Python 3.12+ and run `python3 packaging/build.py` from the checkout. Use `--target` to select `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The builder verifies the pinned python-build-standalone interpreter and ansi archives before extraction. It writes the archive and checksum under `dist/`. Check each native package with `bin/ansi-assistant --version`, `export` and a demo start/stop after moving the folder. Publish the exact tested bytes and use their SHA-256 in the Homebrew tap.
+
 ## Run the checks
 
 Use Python 3.10 or newer. The checkout launcher and the default tests use the standard library. The tests use temporary workspaces and loopback sockets.
@@ -21,10 +25,10 @@ make build
 
 The wheel, source distribution and self-contained HTML appear in `dist/`. The standalone HTML uses the same scene renderer, styles and UI as the web service.
 
-With ansi **0.10.1** on PATH, run `make test-runtime`. For the installer’s private copy, use
+With ansi **0.11.0** on PATH, run `make test-runtime`. For the installer’s private copy, use
 
 ```sh
-PATH="$HOME/.local/share/ansi-assistant/ansi-0.10.1:$PATH" make test-runtime
+PATH="$HOME/.local/share/ansi-assistant/ansi-0.11.0:$PATH" make test-runtime
 ```
 
 The runtime test uses a fresh HOME, a scripted Chat Completions endpoint on loopback, an unavailable default profile and a working custom profile. It starts the released runtime with a shell controller that refuses commands. It checks isolated histories, a follow-up across a restart, pausing the last agent and resuming it.
@@ -64,3 +68,5 @@ The original standalone ZIP had SHA-256 `020e723e9777057ede6c311b70ac0bc107de92d
 In a Linux x86-64 browser walkthrough, a local Qwen2.5 1.5B Instruct model served by llama.cpp answered the suggested planning request through ansi. After a reload during generation and a full service restart between turns, the model recalled “Marigold.” The scripted walkthrough took about six seconds from launch to the first reply with the runtime installed, profile configured and model already loaded. That excludes installation, sign-in and human reading time. A separate fresh-home test exercised the Linux download, verification and launcher.
 
 This historical walkthrough used the former chat-only mode. A scripted provider also produced one scheduled result that remained single across a restart. Hosted provider sign-in, macOS hardware, VM execution and unaided first-use timing still need independent trials.
+
+Pushing a version tag matching `pyproject.toml` runs the draft release workflow. It builds and checks the packages, then uploads them to a draft without publishing. Compare the platform archive hashes with a local rebuild before publishing, and update the tap only after the release downloads are available.
