@@ -61,7 +61,16 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
         env = patch.dict(
-            os.environ, {"HOME": str(self.home), "PATH": os.environ["PATH"]}, clear=True
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "PATH": os.environ["PATH"],
+                # Keep the scripted integration tests independent of VM availability.
+                "ANSI_SHELL_CONTROLLER": "/usr/bin/false"
+                if Path("/usr/bin/false").exists()
+                else "/bin/false",
+            },
+            clear=True,
         )
         env.start()
         self.addCleanup(env.stop)
@@ -77,9 +86,8 @@ class RuntimeTest(unittest.TestCase):
             f'url="http://127.0.0.1:{self.endpoint.server_port}/v1/chat/completions"\n'
         )
         self.app = Workspace(
-            self.home / "chat",
+            self.home / "live",
             find_cli(),
-            chat_only=True,
             project=self.home / "project",
         )
         self.addCleanup(lambda: self.app.runtime.stop())
@@ -125,9 +133,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(second["messages"][-1]["a"], "A fresh conversation.")
         self.app.runtime.stop()
         self.app = Workspace(
-            self.home / "chat",
+            self.home / "live",
             find_cli(),
-            chat_only=True,
             project=self.home / "project",
         )
         self.app.reopen()

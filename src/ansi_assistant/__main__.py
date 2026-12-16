@@ -64,7 +64,7 @@ def serve(marker, port, mode, cli, background, project):
             raise ValueError(
                 "A service is already using this data directory."
             ) from None
-        app = Workspace(marker.parent, cli, chat_only=mode == "chat", project=project)
+        app = Workspace(marker.parent, cli, project=project)
         with Server(port, app) as server:
             app.reopen()
             meta = {
@@ -105,7 +105,7 @@ def start(marker, port, mode, project):
         str(port),
     ]
     if mode != "demo":
-        command.append("--chat-only" if mode == "chat" else "--live")
+        command.append("--live")
     with log.open("ab") as output:
         child = subprocess.Popen(
             command,
@@ -152,12 +152,8 @@ def run(args):
         subprocess.run([cli, "init"], check=True)
         return
     live = args.live or args.command == "setup"
-    mode = "chat" if args.chat_only else "live" if live else "demo"
-    port = (
-        args.port
-        if args.port is not None
-        else {"demo": 3784, "live": 3785, "chat": 3786}[mode]
-    )
+    mode = "live" if live else "demo"
+    port = args.port if args.port is not None else {"demo": 3784, "live": 3785}[mode]
     if not 1 <= port <= 65535:
         raise ValueError("Choose a port between 1 and 65535.")
     project = args.project.expanduser().resolve(strict=True)
@@ -221,9 +217,7 @@ def main():
     parser.add_argument(
         "--data", type=Path, help="Dedicated private directory for this workspace"
     )
-    parser.add_argument(
-        "--port", type=int, help="Loopback port (demo 3784, live 3785, chat 3786)"
-    )
+    parser.add_argument("--port", type=int, help="Loopback port (demo 3784, live 3785)")
     parser.add_argument(
         "--no-open",
         action="store_true",
@@ -236,14 +230,8 @@ def main():
         help="Directory containing .ansi/agents (default: current directory)",
     )
     parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument(
+    parser.add_argument(
         "--live", action="store_true", help="Use ansi and its VM (default for setup)"
-    )
-    modes.add_argument(
-        "--chat-only",
-        action="store_true",
-        help="Use real models with the shell disabled",
     )
     try:
         run(parser.parse_args())

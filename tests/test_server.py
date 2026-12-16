@@ -52,6 +52,13 @@ def available_port():
 
 
 class BindingTest(unittest.TestCase):
+    def test_removed_flag_cannot_silently_enable_vm_tools(self):
+        with tempfile.TemporaryDirectory() as data:
+            result = launch(data, "setup", "--chat-only", check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unrecognized arguments: --chat-only", result.stderr)
+            self.assertFalse((Path(data) / "service.json").exists())
+
     def test_numeric_loopback_never_uses_reverse_dns(self):
         with (
             patch(

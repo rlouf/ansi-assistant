@@ -113,9 +113,7 @@ function liveModels() {
 }
 
 function accessNotice() {
-  return state.mode === "chat"
-    ? "Shell access is off. No Calendar or Telegram access."
-    : "Tools can read and change files in the shared Assistant workspace. No Calendar or Telegram access.";
+  return "Tools can read and change files in the shared Assistant workspace. No Calendar or Telegram access.";
 }
 
 function reviewLive(agents, apply) {

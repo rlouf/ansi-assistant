@@ -34,7 +34,7 @@ The runtime test uses a fresh HOME, a scripted Chat Completions endpoint on loop
 - `src/ansi_assistant/__main__.py` owns the launcher, service lock and lifecycle. `install.py` pins the release and checksums for three host targets.
 - `server.py` serves the UI and authenticated API on IPv4 loopback. The browser exchanges the private code for a token stored in the tab’s session storage. The CLI has a separate shutdown key.
 - `workspace.py` validates browser input and renders definitions. It checks for external edits, validates proposed live files with `ansi agents --json`, checks each newly enabled or changed profile and restores previous files on reload errors. The server owns live session references and reads completed turns from the journal.
-- `runtime.py` invokes the CLI without a shell. It passes messages through stdin, uses a dedicated `ANSI_SESSION_STORE` and starts `ansi runtime serve` for schedules. Chat-only mode points `ANSI_SHELL_CONTROLLER` at the system `false` executable in `/usr/bin` or `/bin`. Startup stops if neither is available.
+- `runtime.py` invokes the CLI without a shell. It passes messages through stdin, uses a dedicated `ANSI_SESSION_STORE` and starts `ansi runtime serve` for schedules.
 - `page.py` assembles `web/` into the served or exported page. The browser test compares the preview to the actual Markdown written by Python.
 
 ## Recover a workspace
@@ -43,10 +43,10 @@ For an interrupted setup, run the launcher again and unlock the same address. Fo
 
 Edit project definitions in `.ansi/agents/` or personal ones in `~/.ansi/agents/`. The server scans both every two seconds and checks again before accepting a write. `sources.py` resolves precedence and reads files. `markdown.py` handles the supported frontmatter. `workspace.py` reconciles changes and stores fingerprints, approvals and private metadata. The private `workspace/agents/` directory holds the last applied runtime snapshot, including disabled copies of unapproved definitions. Leave that directory untouched. If an interrupted write corrupts the runtime snapshot, stop the service and back up the entire data directory before restoring a matching snapshot and state file.
 
-To inspect the chat-only journal with the matching ansi binary on PATH, run
+To inspect the live journal with the matching ansi binary on PATH, run
 
 ```sh
-data="$HOME/.local/share/ansi-assistant/chat"
+data="$HOME/.local/share/ansi-assistant/live"
 ansi -C "$data/workspace" --session-store "$data/sessions.sqlite" ls --json
 ```
 
@@ -63,4 +63,4 @@ The original standalone ZIP had SHA-256 `020e723e9777057ede6c311b70ac0bc107de92d
 
 In a Linux x86-64 browser walkthrough, a local Qwen2.5 1.5B Instruct model served by llama.cpp answered the suggested planning request through ansi. After a reload during generation and a full service restart between turns, the model recalled “Marigold.” The scripted walkthrough took about six seconds from launch to the first reply with the runtime installed, profile configured and model already loaded. That excludes installation, sign-in and human reading time. A separate fresh-home test exercised the Linux download, verification and launcher.
 
-The walkthrough used chat-only mode. A scripted provider also produced one scheduled result that remained single across a restart. Hosted provider sign-in, macOS hardware, VM execution and unaided first-use timing still need independent trials.
+This historical walkthrough used the former chat-only mode. A scripted provider also produced one scheduled result that remained single across a restart. Hosted provider sign-in, macOS hardware, VM execution and unaided first-use timing still need independent trials.

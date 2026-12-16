@@ -114,7 +114,7 @@ def definitions(agents):
 
 
 class Workspace:
-    def __init__(self, path, cli=None, *, chat_only=False, project=None, personal=None):
+    def __init__(self, path, cli=None, *, project=None, personal=None):
         self.sources = Sources(project, personal or Path.home()) if project else None
         self.sync_error = None
         self.home = path
@@ -122,8 +122,8 @@ class Workspace:
         self.defs = self.project / "agents"
         self.file = path / "state.json"
         self.lock = threading.RLock()
-        self.runtime = Runtime(cli, path, chat_only) if cli else None
-        self.mode = ("chat" if chat_only else "live") if cli else "demo"
+        self.runtime = Runtime(cli, path) if cli else None
+        self.mode = "live" if cli else "demo"
         self.worker = None
         self.startup_error = None
         self.defs.mkdir(parents=True, mode=0o700, exist_ok=True)
