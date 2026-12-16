@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -22,12 +23,19 @@ def launch(data, command="start", *args, check=True):
         command,
         "--data",
         str(data),
+        "--project",
+        str(data),
         "--no-open",
         *args,
     ]
     try:
         return subprocess.run(
-            args, capture_output=True, text=True, timeout=15, check=check
+            args,
+            env={**os.environ, "HOME": str(data)},
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=check,
         )
     except subprocess.TimeoutExpired as exc:
         # Never print service.json or command output, which contain unlock codes.
@@ -44,6 +52,13 @@ def available_port():
 
 
 class BindingTest(unittest.TestCase):
+    def test_removed_flag_cannot_silently_enable_vm_tools(self):
+        with tempfile.TemporaryDirectory() as data:
+            result = launch(data, "setup", "--chat-only", check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unrecognized arguments: --chat-only", result.stderr)
+            self.assertFalse((Path(data) / "service.json").exists())
+
     def test_numeric_loopback_never_uses_reverse_dns(self):
         with (
             patch(

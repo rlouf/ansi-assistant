@@ -61,7 +61,16 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
         env = patch.dict(
-            os.environ, {"HOME": str(self.home), "PATH": os.environ["PATH"]}, clear=True
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "PATH": os.environ["PATH"],
+                # Keep the scripted integration tests independent of VM availability.
+                "ANSI_SHELL_CONTROLLER": "/usr/bin/false"
+                if Path("/usr/bin/false").exists()
+                else "/bin/false",
+            },
+            clear=True,
         )
         env.start()
         self.addCleanup(env.stop)
@@ -76,7 +85,11 @@ class RuntimeTest(unittest.TestCase):
             '[[models]]\nname="private.test"\nmodel="scripted"\ndefault=false\n'
             f'url="http://127.0.0.1:{self.endpoint.server_port}/v1/chat/completions"\n'
         )
-        self.app = Workspace(self.home / "chat", find_cli(), chat_only=True)
+        self.app = Workspace(
+            self.home / "live",
+            find_cli(),
+            project=self.home / "project",
+        )
         self.addCleanup(lambda: self.app.runtime.stop())
 
     def ask(self, slug, message):
@@ -93,6 +106,21 @@ class RuntimeTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Timed out waiting for an answer")
 
+    def test_markdown_activation(self):
+        path = self.home / "project/.ansi/agents/helper.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("---\nname: Helper\nmodel: private.test\n---\nHelp me.")
+        self.app.reopen()
+        (agent,) = self.app.refresh()["agents"]
+        self.assertFalse(agent["enabled"])
+        self.assertFalse(self.endpoint.requests)
+        self.app.commit([dict(agent, enabled=True)], approved=True)
+        self.assertTrue(self.app.runtime.status())
+        self.ask("helper", "Hello")
+        path.write_text(path.read_text().replace("Help me.", "Changed."))
+        self.assertFalse(self.app.refresh()["agents"][0]["enabled"])
+        self.assertFalse(self.app.runtime.status())
+
     def test_private_conversations_and_runtime_restart(self):
         a = dict(example(), model="private.test", schedule="off")
         b = dict(a, id="other", name="Another")
@@ -104,7 +132,11 @@ class RuntimeTest(unittest.TestCase):
         second = self.ask(b["id"], "Do you remember?")
         self.assertEqual(second["messages"][-1]["a"], "A fresh conversation.")
         self.app.runtime.stop()
-        self.app = Workspace(self.home / "chat", find_cli(), chat_only=True)
+        self.app = Workspace(
+            self.home / "live",
+            find_cli(),
+            project=self.home / "project",
+        )
         self.app.reopen()
         again = self.ask(a["id"], "Which project?")
         self.assertEqual(again["session"], first["session"])

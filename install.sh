@@ -11,7 +11,7 @@ install_assistant() {
         fi
     done
     if ! mkdir "$dir"; then
-        echo "Choose a fresh directory or resume your checkout with cd ~/ansi-assistant && ./ansi-assistant setup --chat-only" >&2
+        echo "Choose a fresh directory or resume your checkout with cd ~/ansi-assistant && ./ansi-assistant setup" >&2
         exit 1
     fi
     if ! git clone --branch main https://github.com/rlouf/ansi-assistant.git "$dir"; then
@@ -19,8 +19,8 @@ install_assistant() {
         exit 1
     fi
     cd "$dir"
-    echo "Installed in $dir. Resume here with ./ansi-assistant setup --chat-only"
-    exec ./ansi-assistant setup --chat-only </dev/tty
+    echo "Installed in $dir. Resume here with ./ansi-assistant setup"
+    exec ./ansi-assistant setup </dev/tty
 }
 
 install_assistant

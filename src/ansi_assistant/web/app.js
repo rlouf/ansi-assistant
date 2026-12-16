@@ -518,11 +518,11 @@ function preview() {
       "</div></div>";
     foot.innerHTML =
       '<div class="sources">' +
-      (queue.length > 1 ? "Showing the last agent added" : esc("agents/" + slug(a) + ".md")) +
+      (queue.length > 1 ? "Showing the last agent added" : esc((hosted ? ".ansi/agents/" : "agents/") + slug(a) + ".md")) +
       "</div>";
   } else {
     title.innerHTML = tag("Agent file") + "<span>Markdown</span>";
-    body.innerHTML = '<div class="filePath">agents/' + esc(slug(a)) + ".md</div>" + textCode(manifest(a));
+    body.innerHTML = '<div class="filePath">' + (hosted ? ".ansi/agents/" : "agents/") + esc(slug(a)) + ".md</div>" + textCode(manifest(a));
     foot.innerHTML = '<div class="sources">The agent definition updates as you type.</div>';
   }
 }
@@ -575,15 +575,21 @@ function workspace(focus = true) {
     button("edit", ico("edit") + "Edit", "quiet") +
     '</div><p class="instructions">' +
     esc(a.instructions) +
-    '</p><div class="facts">' +
+    "</p>" +
+    (state.awaitingApproval?.includes(a.id)
+      ? '<p class="lead">Loaded from Markdown. Review the instructions and routine, then ' +
+        (a.model ? "choose Resume to approve live work." : "edit to choose a model before resuming.") + "</p>"
+      : "") +
+    '<div class="facts">' +
+    (state.globalAgents?.includes(a.id) ? row("Personal agent", "Edits create a local copy") : "") +
     row("Model", modelLabel(a)) +
     row("Calendar", a.calendar ? "Read only" : "No access") +
-    row("Routine", a.enabled ? frequency(a) + (a.schedule !== "off" ? " · " + a.timezone : "") : "Paused") +
+    row("Routine", a.enabled || state.live ? frequency(a) + (a.schedule !== "off" ? " · " + a.timezone : "") : "Paused") +
     row("Delivery", a.telegram ? "Web + Telegram preview" : "Web") +
     '</div><div class="tools">' +
     button("download", ico("download") + "Download .md", "quiet") +
     button("pause", a.enabled ? "Pause" : "Resume", "quiet") +
-    button("remove", "Remove", "quiet danger") +
+    (state.globalAgents?.includes(a.id) ? "" : button("remove", "Remove", "quiet danger")) +
     "</div></section>";
   const keys = ["chat", "file", "notes"];
   if (state.live && a.schedule !== "off") keys.push("runs");
@@ -628,7 +634,8 @@ function renderPane(a) {
   }
   if (tab === "file") {
     pane.innerHTML =
-      '<div class="filePath">agents/' +
+      '<div class="filePath">' +
+      (state.globalAgents?.includes(a.id) ? "~/.ansi/agents/" : hosted ? ".ansi/agents/" : "agents/") +
       esc(a.id) +
       ".md</div>" +
       textCode(manifest(a)) +
@@ -999,6 +1006,7 @@ document.addEventListener("click", async (e) => {
       workspace(false);
       break;
     case "pause":
+      if (state.live && !a.model) return toast("Edit this agent to choose a model profile first.");
       const changed = { ...a, enabled: !a.enabled };
       reviewLive([changed], async (approved) => {
         if (await updateAgent(changed, approved)) {
@@ -1010,7 +1018,7 @@ document.addEventListener("click", async (e) => {
     case "remove":
       confirmAction(
         "Remove " + a.name + "?",
-        "This removes its definition, saved notes and chat from this app.",
+        hosted ? "This deletes the project file. Private history is kept for this filename." : "This removes the agent, notes and chat.",
         "Remove",
         async () => {
           if (await write({ agents: state.agents.filter((agent) => agent.id !== a.id) })) {
@@ -1056,6 +1064,7 @@ async function openApp() {
     if (hosted) {
       if (!token) return unlockScreen();
       state = await request("/api/state");
+      showFileStatus(state.syncError);
       storageKey = "ansi-assistant." + state.workspaceId;
       if (state.live) {
         try {

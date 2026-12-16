@@ -31,6 +31,32 @@ class Server(LoopbackServer):
         self.code = secrets.token_hex(8)
         self.token = secrets.token_hex(32)
 
+    def serve_forever(self, poll_interval=0.5):
+        # Keep health checks and shutdown responsive during runtime reloads.
+        stopped = threading.Event()
+        watcher = threading.Thread(target=self.watch, args=(stopped,), daemon=True)
+        watcher.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            stopped.set()
+            watcher.join()
+
+    def watch(self, stopped):
+        while not stopped.wait(2):
+            with self.app.lock:
+                if stopped.is_set():
+                    return
+                if self.app.state.get("pending"):
+                    # Reconcile a completed turn even if the browser closed.
+                    try:
+                        self.app.refresh()
+                    except (OSError, ValueError, KeyError) as exc:
+                        self.app.sync_error = (
+                            f"Cannot read the pending conversation: {exc}"
+                        )
+                self.app.sync()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -127,6 +153,11 @@ class Handler(BaseHTTPRequestHandler):
             with app.lock:
                 if data is None and self.path == "/api/state":
                     result = app.refresh()
+                elif data is None and self.path == "/api/changes":
+                    result = {
+                        "revision": app.state["revision"],
+                        "syncError": app.sync_error,
+                    }
                 elif self.path == "/api/draft":
                     path = app.home / "draft.json"
                     if data is None:

@@ -38,20 +38,14 @@ def target():
 def check_host():
     if target().endswith("darwin"):
         if not shutil.which("vfkit"):
-            raise ValueError(
-                "Install vfkit with brew install vfkit or use --chat-only."
-            )
+            raise ValueError("Install vfkit with brew install vfkit.")
     else:
         if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            raise ValueError(
-                "Enable KVM and check your kvm group membership, or use --chat-only."
-            )
+            raise ValueError("Enable KVM and check your kvm group membership.")
         arch = target().split("-")[0]
         if not shutil.which(f"qemu-system-{arch}"):
             pkg = "qemu-system-x86" if arch == "x86_64" else "qemu-system-arm"
-            raise ValueError(
-                f"Install {pkg} with your package manager or use --chat-only."
-            )
+            raise ValueError(f"Install {pkg} with your package manager.")
 
 
 def compatible(path):

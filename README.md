@@ -11,10 +11,10 @@ Assistant is a standalone web app on [ansi](https://github.com/rlouf/ansi). The 
 Use a private terminal on Apple Silicon macOS or Linux (x86-64 or arm64), with Python 3.10+ and system time zones. From this checkout run
 
 ```sh
-./ansi-assistant setup --chat-only
+./ansi-assistant setup
 ```
 
-This checks for ansi 0.10.1. If needed, it asks before installing a checksum-verified copy under `~/.local/share/ansi-assistant/`. It leaves your PATH and shell profile alone. Chat-only mode uses real models with shell execution disabled. No VM is required.
+This checks for ansi 0.10.1. If needed, it asks before installing a checksum-verified copy under `~/.local/share/ansi-assistant/`. It leaves your PATH and shell profile alone. Setup uses VM tools by default. Install vfkit on Apple Silicon or QEMU and KVM on Linux before starting.
 
 1. Paste the terminal’s unlock code into the browser. Rerunning the command shows the address and code for the running service.
 2. Choose **Create your own agent**. Try “Planning partner” with the instructions “Help me write a short plan using only the text I supply. Respond in plain text without any tools.”
@@ -23,6 +23,30 @@ This checks for ansi 0.10.1. If needed, it asks before installing a checksum-ver
 5. Click **Draft a two-item plan** to fill the message box. Review and send it. Ask “What’s my project’s name?” in the same chat. Switch agents to start a separate conversation.
 
 You can close the tab or terminal. The service stays up until stopped or the computer shuts down. Rerun the same command after a reboot. To use a different port, add `--port 3790` on first start. Add `--no-open` to skip opening the browser.
+
+## Manage agents in Markdown
+
+The web service watches `.ansi/agents/*.md` in the directory where you launch it. You can also specify a project with `./ansi-assistant setup --project ~/work/planning`. Use the same project for status, restart and stop. The project directory must exist. On the first launch after upgrading, Assistant copies existing definitions into the selected project where filenames are free. Review these files before committing them to Git.
+
+Create `.ansi/agents/researcher.md` in your editor. Replace `my-profile` with a configured model profile.
+
+```markdown
+---
+name: Researcher
+model: my-profile
+schedules:
+  - cron: "0 9 * * 1-5"
+    timezone: Europe/Paris
+    catchup: latest
+---
+Review the material I provide and cite the source for each claim.
+```
+
+- Omit `schedules` for on-demand work. Use one daily (`*`), weekday (`1-5`) or Monday (`1`) schedule using the indentation above. The default time zone is UTC. The header accepts Assistant’s YAML subset, including optional `enabled: false`. Use lowercase filenames with letters, digits, hyphens or underscores. The filename identifies the agent and its private history.
+- After an editor save or Git pull, the UI refreshes within a few seconds. New and externally changed agents in live mode start paused, even with `enabled: true`. Review the instructions, model and routine, then choose **Resume** to approve. If a profile is missing, choose **Edit** first. Invalid files display an error and stop live work until corrected. Sync waits for an active turn to finish.
+- Personal agents in `~/.ansi/agents/` are available across projects. A project file with the same filename wins. Editing a personal definition through the UI creates a local override. Delete the override to reveal the personal version. Remove personal files directly in your editor.
+- UI changes to definitions write normalized Markdown and may replace comments or custom formatting. Notes, conversations, approvals and session data stay private. Removing a file keeps history so restoring the filename brings it back. Use a new filename for unrelated work.
+- Each project has separate private data per mode. The first project uses the paths below. Additional projects use `~/.local/share/ansi-assistant/projects/<id>/<mode>/`. Choose a different port to run a second project concurrently. Modes in the same project share Markdown, so use a separate project for experiments with demo-only calendar grants.
 
 ## Try it offline
 
@@ -35,25 +59,28 @@ The first command launches the demo on loopback. The second builds a portable HT
 
 The demo writes real Markdown definitions. **Download .md** includes instructions, model, schedules and any preview calendar grant. Review these settings before sharing or loading a file elsewhere. Notes and chat history stay out of the download.
 
+## Upgrading from a previous chat-only installation
+
+Stop any running chat-only service with the previous launcher before upgrading. The new launcher rejects the old flag. It leaves the old private `chat/` data and journal untouched. Live work uses a separate directory and requires VM access. Review any shared Markdown definitions before enabling them.
+
 ## Manage the service
 
 | Mode | Start or resume | Port | Data directory under `~/.local/share/ansi-assistant` |
 | --- | --- | --- | --- |
 | Demo | `./ansi-assistant` | 3784 | `demo/` |
-| Real model, shell disabled | `./ansi-assistant setup --chat-only` | 3786 | `chat/` |
 | Real model with VM tools | `./ansi-assistant setup --live` | 3785 | `live/` |
 
 Use matching mode flags for each command. Omit the flag for the demo.
 
 ```sh
-./ansi-assistant status --chat-only
-./ansi-assistant restart --chat-only
-./ansi-assistant stop --chat-only
+./ansi-assistant status --live
+./ansi-assistant restart --live
+./ansi-assistant stop --live
 ```
 
 Use `serve` to run in the foreground. An optional `--data PATH` must point to a dedicated private directory (mode 0700). Each directory belongs to one mode. Stopping Assistant also stops its own scheduler. Other ansi session databases are independent.
 
-**VM mode** lets agents run commands and modify files in the shared Assistant project. Use a trusted machine. Install vfkit on Apple Silicon or [QEMU and KVM](https://github.com/rlouf/ansi/blob/main/crates/shell/LINUX.md) on Linux. First use can download and prepare a VM image. See the [upstream Linux guest startup note](https://github.com/rlouf/ansi/blob/main/docs/quickstart.md#linux-vm-startup) for a known issue with 0.10.1. Chat-only mode works independently.
+**VM mode** lets agents run commands and modify files in the shared Assistant project. Use a trusted machine. Install vfkit on Apple Silicon or [QEMU and KVM](https://github.com/rlouf/ansi/blob/main/crates/shell/LINUX.md) on Linux. First use can download and prepare a VM image. See the [upstream Linux guest startup note](https://github.com/rlouf/ansi/blob/main/docs/quickstart.md#linux-vm-startup) for a known issue with 0.10.1.
 
 ## Keep a routine
 

@@ -1,5 +1,6 @@
 """Single-writer workspace. Keep browser edits separate from live runtime state."""
 
+import hashlib
 import json
 import os
 import re
@@ -9,7 +10,9 @@ import threading
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .markdown import parse_agent
 from .runtime import PROFILE, SESSION, Runtime
+from .sources import Sources, fingerprints
 
 LIMIT = 4 * 1024 * 1024
 SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -111,14 +114,16 @@ def definitions(agents):
 
 
 class Workspace:
-    def __init__(self, path, cli=None, *, chat_only=False):
+    def __init__(self, path, cli=None, *, project=None, personal=None):
+        self.sources = Sources(project, personal or Path.home()) if project else None
+        self.sync_error = None
         self.home = path
         self.project = path / "workspace"
         self.defs = self.project / "agents"
         self.file = path / "state.json"
         self.lock = threading.RLock()
-        self.runtime = Runtime(cli, path, chat_only) if cli else None
-        self.mode = ("chat" if chat_only else "live") if cli else "demo"
+        self.runtime = Runtime(cli, path) if cli else None
+        self.mode = "live" if cli else "demo"
         self.worker = None
         self.startup_error = None
         self.defs.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -135,19 +140,136 @@ class Workspace:
                 raise ValueError(
                     "This directory belongs to another workspace mode or version. Choose another --data path."
                 )
+            if self.state.get("sourceRoot"):
+                if not self.sources or self.state["sourceRoot"] != str(
+                    self.sources.local
+                ):
+                    raise ValueError(
+                        "This data directory belongs to another project. Choose another --data."
+                    )
+                # Recover the last applied runtime snapshot before scanning for edits.
+                for item in self.state["agents"]:
+                    slug = item["id"]
+                    if not SLUG.fullmatch(slug):
+                        raise ValueError("Invalid cached agent filename.")
+                    path = self.defs / (slug + ".md")
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("Missing private runtime copy: " + slug)
+                    raw = path.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != item.pop("runtimeHash"):
+                        raise ValueError("Private runtime copy changed: " + slug)
+                    item.update({**parse_agent(slug, raw.decode()), **item})
             validate(self.state["agents"])
         else:
             write_atomic(self.file, json.dumps(self.state))
 
+        if self.sources:
+            bound = self.state.get("sourceRoot")
+            if not bound:
+                # Migrate existing UI definitions once. Never replace a project file.
+                self.check_files()
+                files = self.sources.read() if self.state["agents"] else {}
+                legacy = definitions(self.state["agents"])
+                missing = {k: v for k, v in legacy.items() if k not in files}
+                if missing:
+                    list(self.sources.apply(files, missing, write_atomic))
+                self.state.update(
+                    sourceRoot=str(self.sources.local),
+                    sources=fingerprints(
+                        {k: ("local", v.encode()) for k, v in missing.items()}
+                    ),
+                )
+                write_atomic(self.file, self.serialize(self.state))
+
+    def serialize(self, state):
+        if self.sources:
+            metadata = []
+            for agent in state["agents"]:
+                item = {
+                    key: agent[key]
+                    for key in (
+                        "id",
+                        "kind",
+                        "notes",
+                        "messages",
+                        "telegram",
+                        "session",
+                        "seen",
+                    )
+                    if key in agent
+                }
+                item["runtimeHash"] = hashlib.sha256(
+                    agent_file(agent).encode()
+                ).hexdigest()
+                metadata.append(item)
+            state = dict(state, agents=metadata)
+        return json.dumps(state, ensure_ascii=False, indent=2)
+
+    def sync(self):
+        if not self.sources or self.state.get("pending"):
+            return
+        try:
+            files = self.sources.read()
+            stamps = fingerprints(files)
+            known = self.state["sources"]
+            if stamps != known:
+                previous = {a["id"]: a for a in self.state["agents"]}
+                agents = []
+                for slug, (_, raw) in files.items():
+                    old = previous.get(slug)
+                    if old and stamps[slug] == known.get(slug):
+                        agents.append(old)
+                        continue
+                    try:
+                        agent = parse_agent(
+                            slug, raw.decode("utf-8-sig").replace("\r\n", "\n")
+                        )
+                        validate([agent])
+                    except (ValueError, KeyError, RecursionError) as exc:
+                        raise ValueError(f"{slug}.md: {exc}") from exc
+                    private = old or self.state.get("archive", {}).get(slug, {})
+                    for key in ("notes", "messages", "kind", "telegram"):
+                        if key in private:
+                            agent[key] = private[key]
+                    if self.runtime:
+                        agent["enabled"] = False
+                    agents.append(agent)
+                self.commit(agents, incoming=files)
+            if self.sync_error and self.runtime and stamps == known:
+                self.check_files()
+                self.runtime.activate(any(a["enabled"] for a in self.state["agents"]))
+            self.sync_error = None
+        except (ValueError, OSError, KeyError) as exc:
+            self.sync_error = f"Check .ansi/agents/: {exc}"
+            if self.runtime:
+                try:
+                    self.runtime.stop()
+                    self.sync_error += " Live work stopped until fixed."
+                except (OSError, ValueError) as stop:
+                    self.sync_error += f" Could not stop runtime: {stop}"
+
     def snapshot(self):
         return {
-            **self.state,
+            **{
+                k: v
+                for k, v in self.state.items()
+                if k not in ("archive", "sources", "sourceRoot")
+            },
+            "globalAgents": [
+                k
+                for k, v in self.state.get("sources", {}).items()
+                if v.startswith("global:")
+            ],
+            "syncError": self.sync_error,
             "live": bool(self.runtime),
             "busy": bool(self.state.get("pending")),
             "startupError": self.startup_error,
         }
 
     def check_revision(self, data):
+        self.sync()
+        if self.sync_error:
+            raise Conflict(self.sync_error)
         if self.state.get("pending") or data["revision"] != self.state["revision"]:
             raise Conflict(
                 "The workspace changed or is busy. Reload for the latest version."
@@ -176,7 +298,7 @@ class Workspace:
 
     def _save(self, **updates):
         state = {**self.state, **updates, "revision": self.state["revision"] + 1}
-        text = json.dumps(state, ensure_ascii=False, indent=2)
+        text = self.serialize(state)
         if len(text.encode()) > LIMIT:
             raise ValueError(
                 "Workspace limit reached. Clear an old conversation first."
@@ -191,7 +313,7 @@ class Workspace:
         for slug in before.keys() - after.keys():
             (self.defs / (slug + ".md")).unlink(missing_ok=True)
 
-    def commit(self, agents, *, approved=False):
+    def commit(self, agents, *, approved=False, incoming=None):
         validate(agents)
         previous = {a["id"]: a for a in self.state["agents"]}
         agents = [{k: a[k] for k in FIELDS} for a in agents]
@@ -199,6 +321,48 @@ class Workspace:
         after = definitions(agents)
         enabled = {a["id"] for a in agents if a["enabled"]}
         retired = set(self.state.get("retired", []))
+        archive = self.state.get("archive", {}).copy()
+        metadata = {}
+        changes = {}
+        if self.sources:
+            files = self.sources.read()
+            if incoming is not None:
+                if files != incoming:
+                    raise Conflict("Files changed during refresh. Try again.")
+                retired.difference_update(after)
+            elif fingerprints(files) != self.state["sources"]:
+                raise Conflict("Agent files changed. Reload before saving.")
+            else:
+                changes = {
+                    k: after.get(k)
+                    for k in before.keys() | after.keys()
+                    if before.get(k) != after.get(k)
+                }
+                # Approving hand-written content does not reformat the source.
+                for slug in list(changes):
+                    if slug in files and changes[slug] is not None:
+                        raw = files[slug][1].decode("utf-8-sig").replace("\r\n", "\n")
+                        if agent_file(parse_agent(slug, raw)) == changes[slug]:
+                            del changes[slug]
+            for slug in before.keys() - after.keys():
+                archive[slug] = {
+                    k: previous[slug][k]
+                    for k in ("messages", "notes", "kind", "telegram")
+                }
+            for slug in after:
+                archive.pop(slug, None)
+            waiting = set(self.state.get("awaitingApproval", [])) & after.keys()
+            if self.runtime:
+                if incoming is not None:
+                    for slug, stamp in fingerprints(files).items():
+                        if self.state["sources"].get(slug) != stamp:
+                            waiting.add(slug)
+                waiting.difference_update(enabled)
+            metadata.update(
+                archive=archive,
+                sources=fingerprints(files),
+                awaitingApproval=sorted(waiting),
+            )
         if self.runtime:
             retired.update(before.keys() - after.keys())
         verify = set()
@@ -218,11 +382,15 @@ class Workspace:
                 continue
             if a["calendar"] or a["telegram"]:
                 raise ValueError("Calendar and Telegram are unavailable in live mode.")
-            if not a["model"]:
+            if not a["model"] and (a["enabled"] or not self.sources):
                 raise ValueError(
                     "Choose a configured profile before starting live work."
                 )
-            if a["messages"] and (not old or a["messages"] != old["messages"]):
+            if (
+                incoming is None
+                and a["messages"]
+                and (not old or a["messages"] != old["messages"])
+            ):
                 raise ValueError("Live history is managed by ansi.")
             # Keep the conversation through a pause or a notes edit. A new
             # definition or a deliberate clear starts a fresh session.
@@ -236,8 +404,8 @@ class Workspace:
             if a["enabled"] and after[slug] != before.get(slug):
                 verify.add(a["model"])
 
-        if before == after:
-            self._save(agents=agents, error=None)
+        if before == after and not (self.runtime and self.sync_error):
+            self._save(agents=agents, error=None, **metadata)
             return self.snapshot()
 
         self.check_files()
@@ -259,13 +427,35 @@ class Workspace:
 
         # The runtime reloads explicitly. Roll back the managed files together
         # on I/O or activation failure, leaving the revision unchanged.
+        written = []
         try:
+            if self.sources:
+                if self.sources.read() != files:
+                    raise Conflict("Agent files changed. Reload before saving.")
+                if changes:
+                    written.extend(self.sources.apply(files, changes, write_atomic))
+                    expected = files.copy()
+                    for slug, content in changes.items():
+                        if content is None:
+                            expected.pop(slug)
+                        else:
+                            expected[slug] = "local", content.encode()
+                    metadata["sources"] = fingerprints(expected)
             self._write_files(before, after)
             if self.runtime:
                 self.runtime.activate(enabled)
-            self._save(agents=agents, retired=sorted(retired), error=None)
+            self._save(agents=agents, retired=sorted(retired), error=None, **metadata)
             self.startup_error = None
         except Exception:
+            for path, original, content in reversed(written):
+                if path.is_symlink() or (
+                    path.read_bytes() if path.exists() else None
+                ) != (content.encode() if content is not None else None):
+                    continue
+                if original is None:
+                    path.unlink()
+                else:
+                    write_atomic(path, original.decode())
             self._write_files(after, before)
             if self.runtime:
                 self.runtime.activate(any(a["enabled"] for a in previous.values()))
@@ -273,6 +463,10 @@ class Workspace:
         return self.snapshot()
 
     def reopen(self):
+        before = definitions(self.state["agents"])
+        self.sync()
+        if self.sync_error or before != definitions(self.state["agents"]):
+            return
         if self.runtime and self.state["agents"]:
             try:
                 self.check_files()
@@ -331,6 +525,7 @@ class Workspace:
 
     def refresh(self):
         """Read completed turns for this app's named sessions, including CLI follow-ups."""
+        self.sync()
         if (
             not self.runtime
             or self.worker
