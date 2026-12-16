@@ -41,7 +41,7 @@ The runtime test uses a fresh HOME, a scripted Chat Completions endpoint on loop
 
 For an interrupted setup, run the launcher again and unlock the same address. For an unavailable model, start the provider or run `./ansi-assistant login`, then refresh the profile list. Restart Assistant if you changed its environment. A busy port can be changed with `--port`. Service errors go to `web.log` in the data directory.
 
-The managed definitions live under `workspace/agents/`. Edit them through Assistant. If a file changed externally, save a copy elsewhere and restore the managed contents shown under **Agent file**. An interrupted multi-file write may require manual recovery. Stop the service and copy the entire data directory before attempting repairs.
+Edit project definitions in `.ansi/agents/` or personal ones in `~/.ansi/agents/`. The server scans both every two seconds and checks again before accepting a write. `sources.py` resolves precedence and reads files. `markdown.py` handles the supported frontmatter. `workspace.py` reconciles changes and stores fingerprints, approvals and private metadata. The private `workspace/agents/` directory holds the last applied runtime snapshot, including disabled copies of unapproved definitions. Leave that directory untouched. If an interrupted write corrupts the runtime snapshot, stop the service and back up the entire data directory before restoring a matching snapshot and state file.
 
 To inspect the chat-only journal with the matching ansi binary on PATH, run
 

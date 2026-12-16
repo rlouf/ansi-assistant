@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -55,7 +56,7 @@ def announce(meta, open_browser):
         webbrowser.open(address(meta))
 
 
-def serve(marker, port, mode, cli, background):
+def serve(marker, port, mode, cli, background, project):
     with (marker.parent / "service.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -63,7 +64,7 @@ def serve(marker, port, mode, cli, background):
             raise ValueError(
                 "A service is already using this data directory."
             ) from None
-        app = Workspace(marker.parent, cli, chat_only=mode == "chat")
+        app = Workspace(marker.parent, cli, chat_only=mode == "chat", project=project)
         with Server(port, app) as server:
             app.reopen()
             meta = {
@@ -88,7 +89,7 @@ def serve(marker, port, mode, cli, background):
                         app.runtime.stop()
 
 
-def start(marker, port, mode):
+def start(marker, port, mode, project):
     log = marker.parent / "web.log"
     command = [
         sys.executable,
@@ -96,6 +97,8 @@ def start(marker, port, mode):
         "ansi_assistant",
         "serve",
         "--background",
+        "--project",
+        str(project),
         "--data",
         str(marker.parent),
         "--port",
@@ -157,7 +160,16 @@ def run(args):
     )
     if not 1 <= port <= 65535:
         raise ValueError("Choose a port between 1 and 65535.")
+    project = args.project.expanduser().resolve(strict=True)
+    if not project.is_dir():
+        raise ValueError("--project must be a directory.")
     data = (args.data or root() / mode).expanduser().resolve()
+    # Keep the original private directory for the first project in each mode.
+    if not args.data and (data / "state.json").exists():
+        bound = json.loads((data / "state.json").read_text()).get("sourceRoot")
+        if bound and bound != str(project / ".ansi" / "agents"):
+            key = hashlib.sha256(os.fsencode(project)).hexdigest()[:20]
+            data = root() / "projects" / key / mode
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     if data.stat().st_uid != os.getuid() or data.stat().st_mode & 0o077:
         raise ValueError(
@@ -182,9 +194,9 @@ def run(args):
             check_host()
         cli = find_cli(install=args.command == "setup") if mode != "demo" else None
         if args.command == "serve":
-            serve(marker, port, mode, cli, args.background)
+            serve(marker, port, mode, cli, args.background, project)
             return
-        meta = start(marker, port, mode)
+        meta = start(marker, port, mode, project)
     announce(meta, not args.no_open)
 
 
@@ -216,6 +228,12 @@ def main():
         "--no-open",
         action="store_true",
         help="Print the address without opening the browser",
+    )
+    parser.add_argument(
+        "--project",
+        type=Path,
+        default=Path.cwd(),
+        help="Directory containing .ansi/agents (default: current directory)",
     )
     parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     modes = parser.add_mutually_exclusive_group()

@@ -190,3 +190,42 @@ async function renderRuns(a, pane) {
     '<div class="panelBottom">' + button("runs", "Refresh runs", "ghost") + "</div>",
   );
 }
+
+// Don't replace a form, typed message or approval dialog with a newer revision.
+let checkingFiles = false;
+function showFileStatus(message) {
+  const banner = byId("fileStatus");
+  banner.textContent = message || "";
+  banner.hidden = !message;
+}
+function hasDraft() {
+  return dialog.open || (step && !(step === 1 && !queue.length && !state.agents.length && draft.kind === 0)) ||
+    $("#composer textarea")?.value || (tab === "notes" && byId("notesText")?.value !== selectedAgent()?.notes);
+}
+async function checkFiles() {
+  if (!token || busy || checkingFiles || state.pending || !state.workspaceId || document.hidden) return;
+  checkingFiles = true;
+  try {
+    const current = state;
+    const change = await request("/api/changes");
+    if (busy || state !== current) return;
+    showFileStatus(change.syncError);
+    if (change.revision === state.revision) return;
+    const next = await request("/api/state");
+    if (busy || state !== current) return;
+    if (hasDraft()) {
+      showFileStatus("Agent files changed. Copy any unsaved text, then reload to review the changes.");
+      return;
+    }
+    state = next;
+    showFileStatus(state.syncError);
+    if (!selectedAgent() || (tab === "runs" && selectedAgent().schedule === "off")) tab = "chat";
+    workspace(false);
+    followTurn();
+  } catch (e) {
+    if (token) showFileStatus(e.message);
+  } finally {
+    checkingFiles = false;
+  }
+}
+if (hosted) setInterval(checkFiles, 1500);

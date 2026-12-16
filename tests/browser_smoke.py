@@ -27,8 +27,10 @@ class BrowserTest(unittest.TestCase):
         self.page.set_default_timeout(6000)
         self.errors = []
         self.requests = []
-        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
-        self.page.on("request", lambda request: self.requests.append(request.url))
+        self.page.on("pageerror", lambda error, log=self.errors: log.append(str(error)))
+        self.page.on(
+            "request", lambda request, log=self.requests: log.append(request.url)
+        )
 
     def click(self, name):
         self.page.get_by_role("button", name=name, exact=True).click()
@@ -46,6 +48,31 @@ class BrowserTest(unittest.TestCase):
             json.loads((self.data / "service.json").read_text())["code"]
         )
         self.page.keyboard.press("Enter")
+
+    def test_external_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.data = Path(temp)
+            port = available_port()
+            self.visit(1100)
+            launch(temp, "start", "--port", port)
+            try:
+                p = self.page
+                p.goto(f"http://127.0.0.1:{port}/")
+                self.unlock()
+                p.get_by_role("button", name="Continue", exact=True).wait_for()
+                file = self.data / ".ansi/agents/writer.md"
+                file.parent.mkdir(parents=True)
+                file.write_text("---\nname: Writer\n---\nDraft a newsletter.")
+                p.get_by_text("Draft a newsletter.", exact=True).first.wait_for()
+                file.write_text("invalid")
+                p.locator("#fileStatus:visible").wait_for()
+                file.write_text("---\nname: Writer\n---\nReview a newsletter.")
+                p.get_by_text("Review a newsletter.", exact=True).first.wait_for()
+                file.unlink()
+                p.get_by_role("button", name="Continue", exact=True).wait_for()
+                self.fits()
+            finally:
+                launch(temp, "stop")
 
     def test_setup_restart(self):
         for width in (1350, 390):
@@ -100,7 +127,7 @@ class BrowserTest(unittest.TestCase):
                         "Review priorities.", exact=False
                     ).wait_for()
                     self.click("Agent file")
-                    file = self.data / "workspace/agents/morning-brief-2.md"
+                    file = self.data / ".ansi/agents/morning-brief-2.md"
                     self.assertEqual(p.text_content("#pane pre"), file.read_text())
                     self.assertTrue((file.parent / "morning-brief.md").is_file())
                     self.click("Notes")
@@ -124,7 +151,8 @@ class BrowserTest(unittest.TestCase):
                     if os.getenv("CAPTURE"):
                         p.screenshot(path=f"/tmp/assistant-{width}.png", full_page=True)
                     self.assertTrue(
-                        all(url.startswith(origin) for url in self.requests)
+                        all(url.startswith(origin) for url in self.requests),
+                        [url for url in self.requests if not url.startswith(origin)],
                     )
                 finally:
                     launch(temp, "stop")

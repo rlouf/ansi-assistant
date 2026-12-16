@@ -24,6 +24,30 @@ This checks for ansi 0.10.1. If needed, it asks before installing a checksum-ver
 
 You can close the tab or terminal. The service stays up until stopped or the computer shuts down. Rerun the same command after a reboot. To use a different port, add `--port 3790` on first start. Add `--no-open` to skip opening the browser.
 
+## Manage agents in Markdown
+
+The web service watches `.ansi/agents/*.md` in the directory where you launch it. You can also specify a project with `./ansi-assistant setup --chat-only --project ~/work/planning`. Use the same project for status, restart and stop. The project directory must exist. On the first launch after upgrading, Assistant copies existing definitions into the selected project where filenames are free. Review these files before committing them to Git.
+
+Create `.ansi/agents/researcher.md` in your editor. Replace `my-profile` with a configured model profile.
+
+```markdown
+---
+name: Researcher
+model: my-profile
+schedules:
+  - cron: "0 9 * * 1-5"
+    timezone: Europe/Paris
+    catchup: latest
+---
+Review the material I provide and cite the source for each claim.
+```
+
+- Omit `schedules` for on-demand work. Use one daily (`*`), weekday (`1-5`) or Monday (`1`) schedule using the indentation above. The default time zone is UTC. The header accepts Assistant’s YAML subset, including optional `enabled: false`. Use lowercase filenames with letters, digits, hyphens or underscores. The filename identifies the agent and its private history.
+- After an editor save or Git pull, the UI refreshes within a few seconds. New and externally changed agents in chat-only or VM mode start paused, even with `enabled: true`. Review the instructions, model and routine, then choose **Resume** to approve. If a profile is missing, choose **Edit** first. Invalid files display an error and stop live work until corrected. Sync waits for an active turn to finish.
+- Personal agents in `~/.ansi/agents/` are available across projects. A project file with the same filename wins. Editing a personal definition through the UI creates a local override. Delete the override to reveal the personal version. Remove personal files directly in your editor.
+- UI changes to definitions write normalized Markdown and may replace comments or custom formatting. Notes, conversations, approvals and session data stay private. Removing a file keeps history so restoring the filename brings it back. Use a new filename for unrelated work.
+- Each project has separate private data per mode. The first project uses the paths below. Additional projects use `~/.local/share/ansi-assistant/projects/<id>/<mode>/`. Choose a different port to run a second project concurrently. Modes in the same project share Markdown, so use a separate project for experiments with demo-only calendar grants.
+
 ## Try it offline
 
 ```sh

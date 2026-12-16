@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -22,12 +23,19 @@ def launch(data, command="start", *args, check=True):
         command,
         "--data",
         str(data),
+        "--project",
+        str(data),
         "--no-open",
         *args,
     ]
     try:
         return subprocess.run(
-            args, capture_output=True, text=True, timeout=15, check=check
+            args,
+            env={**os.environ, "HOME": str(data)},
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=check,
         )
     except subprocess.TimeoutExpired as exc:
         # Never print service.json or command output, which contain unlock codes.
